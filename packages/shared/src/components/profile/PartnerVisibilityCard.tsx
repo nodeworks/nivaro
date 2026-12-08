@@ -9,13 +9,16 @@ import { SectionCard, Toggle } from './primitives'
  * "Visible to <partners>" (partner chat): whether an administrator shows to the people of
  * partner organisations — their presence, the people they can message, and each organisation's
  * team room. Only admins see the card (the route is admin-only) and only for a person whose role
- * is an admin role (`eligible`); for anyone else it renders nothing. Anchor
+ * is an admin role (`eligible`); for anyone else it renders nothing. It also renders nothing
+ * while the app has no partner workspace (`in_use: false`): the switch would change nothing. Anchor
  * `#partner-visibility` (efp-new links `/profile?card=partner-visibility`).
  */
 
 interface PartnerVisibility {
   visible_to_partners: boolean
   eligible: boolean
+  /** False when the app has no partner workspace; an older server leaves it out (= in use). */
+  in_use?: boolean
   label: string
 }
 
@@ -56,7 +59,7 @@ export function PartnerVisibilityCard({
   })
 
   const v = q.data
-  if (!v?.eligible) return null
+  if (!v?.eligible || v.in_use === false) return null
   const on = save.isPending ? !!save.variables : v.visible_to_partners
   const many = v.label.replace(/^Visible to\s+/i, '') || 'partners'
   return (

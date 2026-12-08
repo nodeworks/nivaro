@@ -73,6 +73,17 @@ describe('PartnerVisibilityCard', () => {
     expect(host.innerHTML).toBe('')
   })
 
+  it('hides when the app has no partner workspace', async () => {
+    net.get = {
+      visible_to_partners: false,
+      eligible: true,
+      in_use: false,
+      label: 'Visible to vendors'
+    }
+    await render()
+    expect(host.innerHTML).toBe('')
+  })
+
   it('saves the switch and names the noun', async () => {
     net.get = { visible_to_partners: false, eligible: true, label: 'Visible to vendors' }
     await render()

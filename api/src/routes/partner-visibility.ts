@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify'
 import { runInBackgroundPool } from '../db/pool-context.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { partnerConfig } from '../services/partner/config.js'
 import { partnerNouns } from '../services/partner/nouns.js'
 import {
   hasAdminRole,
@@ -31,15 +32,18 @@ export function _setPartnerVisibilityAfterChange(fn: typeof afterChange): void {
 }
 
 async function answer(id: string) {
-  const [visible, eligible, nouns] = await Promise.all([
+  const [visible, eligible, nouns, cfg] = await Promise.all([
     partnerVisibilityOf(id),
     hasAdminRole(id),
-    partnerNouns()
+    partnerNouns(),
+    partnerConfig()
   ])
   return {
     data: {
       visible_to_partners: visible && eligible,
       eligible,
+      // No partner workspace on this app: the switch changes nothing, so clients hide it.
+      in_use: cfg.workspaces.size > 0,
       label: `Visible to ${nouns.many}`
     }
   }

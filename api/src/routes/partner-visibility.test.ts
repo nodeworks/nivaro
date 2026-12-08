@@ -114,9 +114,18 @@ describe('partner visibility routes', () => {
     expect(r.json().data).toEqual({
       visible_to_partners: false,
       eligible: true,
+      in_use: true,
       label: 'Visible to vendors'
     })
     const s = await app.inject({ method: 'GET', url: url(fx.STAFF) })
     expect(s.json().data).toMatchObject({ eligible: false, label: 'Visible to vendors' })
+  })
+
+  it('with no partner workspace the switch is not in use (the card hides)', async () => {
+    await d('nivaro_partner_workspaces').del()
+    cfg.forgetPartnerConfig()
+    const r = await app.inject({ method: 'GET', url: url(fx.ADMIN) })
+    expect(r.statusCode).toBe(200)
+    expect(r.json().data).toMatchObject({ eligible: true, in_use: false })
   })
 })
