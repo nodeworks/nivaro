@@ -12,17 +12,22 @@
  *     Message-ID of the matched send — not just an In-Reply-To or a body mention.
  *  3. It came from a mail server, proven by our own Exchange:
  *       - `X-MS-Exchange-Organization-AuthAs: Internal` (stripped at the edge, stamped by our
- *         Exchange: our own relay's non-delivery report), or
+ *         Exchange) — AND a system sender of OUR domain (mailer-daemon / postmaster /
+ *         MicrosoftExchange…, or the null sender) AND Microsoft's own NDR marks
+ *         (X-MS-Exchange-Message-Is-Ndr, or the MicrosoftExchange… sender with Exchange's SCL +
+ *         AuthSource stamps): our own relay's non-delivery report. A person's mail is internal
+ *         too, so AuthAs alone never verifies; or
  *       - a mailer-daemon / postmaster / MicrosoftExchange… sender (or the null sender) whose
  *         TRUSTED Authentication-Results (kit trustedAuthenticationResults: topmost, from a
  *         receiving service we trust) says spf=pass or dmarc=pass for the domain of one of the
- *         send's recipients (the remote server that refused it), and compauth is not fail.
+ *         send's recipients (the remote server that refused it) — the From domain, when there is
+ *         one, at that same recipient domain — and compauth is not fail.
  *         Never for our OWN domain that way: SPF for a Microsoft 365 domain passes from any
  *         tenant's shared servers, so a report about our own domain counts only with AuthAs
  *         Internal.
  *  4. Where the server names its relays (env INBOUND_MAIL_REPORTING_MTAS, comma list of host
- *     names / suffixes), the report's Reporting-MTA is one of them or under a failed recipient's
- *     domain. The Reporting-MTA is always recorded.
+ *     names / suffixes), the report's Reporting-MTA is one of them (our Exchange's report), or
+ *     one of them or under a non-own recipient domain (a remote postmaster's). Always recorded.
  *
  * And the addresses it counts are ONLY the matched send's own recipients (To + Cc of that mail
  * log row); every other Final-Recipient is dropped.
@@ -204,6 +209,12 @@ export function reportingMtaList(env: Record<string, string | undefined> = proce
 const under = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`)
 const domainOf = (a: string) => a.slice(a.lastIndexOf('@') + 1).toLowerCase()
 
+const EXCHANGE_SENDER = /^microsoftexchange[0-9a-f]*$/i
+
+/** One header present (any value). */
+const has = (headers: MailHeaderLike[], name: string) =>
+  headers.some((h) => h.name.toLowerCase() === name)
+
 /**
  * Judge one delivery report against the send it names (see the file comment).
  */
@@ -215,6 +226,8 @@ export function judgeDeliveryReport(o: {
   sendMessageId: string
   /** The matched send's recipients (To + Cc, lower-case). */
   sendTo: string[]
+  /** OUR domains: the sending address's and the mailbox's (their subdomains count too). */
+  ownDomains: string[]
   trusted?: readonly string[]
   relays?: string[]
 }): DsnVerdict {
@@ -224,30 +237,59 @@ export function judgeDeliveryReport(o: {
   if (!o.report.isReport) return no('Not a delivery report (no multipart/report delivery status)')
   if (!o.report.returnedIds.includes(o.sendMessageId.toLowerCase()))
     return no("The report's returned headers do not carry the email's Message-ID")
-  const recipientDomains = o.sendTo.map(domainOf)
+  const own = o.ownDomains.map((d) => d.toLowerCase()).filter(Boolean)
+  const isOwn = (d: string) => own.some((x) => under(d, x))
   const relays = o.relays ?? reportingMtaList()
-  if (relays.length) {
-    const host = mta ?? ''
-    const ok =
-      host && (relays.some((r) => under(host, r)) || recipientDomains.some((d) => under(host, d)))
-    if (!ok) return no('The report did not come from a listed relay (Reporting-MTA)')
-  }
-  if (exchangeAuthAsInternal(o.headers))
-    return { verified: true, via: 'internal', reportingMta: mta }
   const local = o.from ? o.from.slice(0, o.from.lastIndexOf('@')) : ''
+  const fromDomain = o.from ? domainOf(o.from) : null
+
+  // ── Our own Exchange's report. AuthAs Internal alone is not enough (any employee's mail is
+  // internal): a SYSTEM sender of our own domain (or the null sender) and Microsoft's own NDR
+  // marks — X-MS-Exchange-Message-Is-Ndr, or the MicrosoftExchange… sender with Exchange's
+  // SCL + AuthSource stamps. Recipient domains (which a forger writes) never count here; where
+  // the relays are named, only they do.
+  if (exchangeAuthAsInternal(o.headers)) {
+    const systemSender =
+      o.from === null || (DAEMON.test(local) && !!fromDomain && isOwn(fromDomain))
+    if (!systemSender) return no('An internal report must come from our mail system, not a person')
+    const marked =
+      has(o.headers, 'x-ms-exchange-message-is-ndr') ||
+      (EXCHANGE_SENDER.test(local) &&
+        has(o.headers, 'x-ms-exchange-organization-scl') &&
+        has(o.headers, 'x-ms-exchange-organization-authsource'))
+    if (!marked) return no('No Microsoft non-delivery mark on the report')
+    if (relays.length && !(mta && relays.some((r) => under(mta, r))))
+      return no('The report did not come from a listed relay (Reporting-MTA)')
+    return { verified: true, via: 'internal', reportingMta: mta }
+  }
+
+  // ── A remote server's report: its postmaster, at a RECIPIENT's domain that is not ours, with
+  // a trusted SPF/DMARC pass for that same domain.
   if (o.from && !DAEMON.test(local))
     return no('Not sent by a mail server (mailer-daemon / postmaster)')
+  const allowed = [...new Set(o.sendTo.map(domainOf))].filter((d) => !isOwn(d))
+  if (fromDomain && isOwn(fromDomain))
+    return no('A report from our own domain counts only through our Exchange')
+  const target = fromDomain ? allowed.find((a) => under(fromDomain, a)) : undefined
+  if (o.from && !target) return no('The report’s sender is not at a recipient’s domain')
+  if (relays.length) {
+    const host = mta ?? ''
+    const ok = host && (relays.some((r) => under(host, r)) || allowed.some((d) => under(host, d)))
+    if (!ok) return no('The report did not come from a listed relay (Reporting-MTA)')
+  }
   const ar = trustedAuthenticationResults(o.headers, o.trusted ?? trustedAuthservIds())
   if (!ar) return no('No trusted Authentication-Results on the report')
   if (authMethodResult(ar.value, 'compauth') === 'fail')
     return no('Our mail system marked the report as spoofed (compauth=fail)')
-  const allowed = new Set(recipientDomains)
+  // The domain that passed must be the sender's own recipient domain (null sender: any
+  // non-own recipient domain).
+  const domains = target ? [target] : allowed
   const passFor = (method: 'spf' | 'dmarc', props: string[]) => {
     if (authMethodResult(ar.value, method) !== 'pass') return false
     return props.some((p) => {
       const v = authMethodProperty(ar.value, method, p)
       const d = v ? domainOf(v.includes('@') ? v : `x@${v}`) : null
-      return !!d && [...allowed].some((a) => under(d, a))
+      return !!d && !isOwn(d) && domains.some((a) => under(d, a))
     })
   }
   if (passFor('dmarc', ['header.from']) || passFor('spf', ['smtp.mailfrom', 'smtp.helo']))

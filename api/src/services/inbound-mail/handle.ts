@@ -133,12 +133,18 @@ async function handleReport(
   // A raw message that could not be read now (Graph) throws: the reader tries again. Too large
   // to read (null) = unverified.
   const report = readDeliveryReport(await message.mime())
+  // Our own domains: the sending address's and the mailbox's (a report about them is believed
+  // only through our Exchange's own path).
+  const ownDomains = [await deps.senderAddress(), message.mailbox]
+    .map((a) => (a ? senderDomain(a) : null))
+    .filter((d): d is string => !!d && d !== 'nivaro.local')
   const verdict = judgeDeliveryReport({
     report,
     headers,
     from: cleanAddress(message.from?.address),
     sendMessageId: send.message_id,
-    sendTo
+    sendTo,
+    ownDomains
   })
   const mta = verdict.reportingMta ? `mta:${verdict.reportingMta}`.slice(0, 100) : null
   if (!verdict.verified) {

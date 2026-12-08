@@ -46,6 +46,16 @@ const PAT = 'pat.person@example.com'
 const id = (n: number, ext = false) =>
   `<nvr.${ext ? 'ext.' : ''}${String(n).padStart(32, '0')}@example.com>`
 const INTERNAL: MailboxHeader = { name: 'X-MS-Exchange-Organization-AuthAs', value: 'Internal' }
+/** What our own Exchange stamps on its non-delivery report (MicrosoftExchange… sender). */
+const EXCHANGE_NDR: MailboxHeader[] = [
+  INTERNAL,
+  { name: 'X-MS-Exchange-Organization-SCL', value: '-1' },
+  {
+    name: 'X-MS-Exchange-Organization-AuthSource',
+    value: 'MW2PR00MB0001.namprd00.prod.outlook.com'
+  }
+]
+const IS_NDR: MailboxHeader = { name: 'X-MS-Exchange-Message-Is-Ndr', value: '' }
 
 let d: Knex
 let seq = 0
@@ -372,7 +382,7 @@ describe('handleInboundMessage', () => {
         headers: [
           { name: 'Content-Type', value: 'multipart/report; report-type=delivery-status' },
           { name: 'In-Reply-To', value: messageId },
-          INTERNAL
+          ...EXCHANGE_NDR
         ],
         body: "Delivery has failed to these recipients or groups:\n\ngone@example.com\nThe email address you entered couldn't be found.\n\n\nRemote Server returned '550 5.1.10 RESOLVER.ADR.RecipientNotFound'",
         mime: ndrMime({
@@ -425,7 +435,7 @@ describe('handleInboundMessage', () => {
       msg({
         from: 'postmaster@example.com',
         subject: 'Delivery delayed: x',
-        headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+        headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL, IS_NDR],
         body: "Delivery is delayed to these recipients or groups:\n\npat.person@example.com\nThis message hasn't been delivered yet.",
         mime: ndrMime({
           returnedMessageId: s.messageId,
@@ -473,7 +483,7 @@ describe('handleInboundMessage', () => {
         msg({
           from: 'microsoftexchange00@example.com',
           subject: 'Undeliverable: x',
-          headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ...EXCHANGE_NDR],
           mime: ndrMime({
             returnedMessageId: s.messageId,
             recipients: [{ address: 'gone@example.com' }, { address: 'ceo@victim.example' }]
@@ -490,7 +500,7 @@ describe('handleInboundMessage', () => {
         msg({
           from: 'microsoftexchange00@example.com',
           subject: 'Undeliverable: x',
-          headers: [{ name: 'In-Reply-To', value: forgedOnly.messageId }, INTERNAL],
+          headers: [{ name: 'In-Reply-To', value: forgedOnly.messageId }, ...EXCHANGE_NDR],
           mime: ndrMime({
             returnedMessageId: forgedOnly.messageId,
             recipients: [{ address: 'ceo@victim.example' }]
@@ -577,7 +587,7 @@ describe('handleInboundMessage', () => {
         msg({
           from: 'microsoftexchange00@example.com',
           subject: 'Undeliverable: x',
-          headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ...EXCHANGE_NDR],
           mime: ndrMime({ returnedMessageId: null, recipients: [{ address: 'gone@example.com' }] })
         }),
         dep
@@ -594,7 +604,7 @@ describe('handleInboundMessage', () => {
         msg({
           from: 'microsoftexchange00@example.com',
           subject: 'Undeliverable: SE26INV-1 changed state',
-          headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ...EXCHANGE_NDR],
           body: 'Delivery has failed to these recipients or groups:\n\ngone@example.com\nuser unknown'
         }),
         dep
@@ -612,7 +622,7 @@ describe('handleInboundMessage', () => {
           msg({
             from: 'microsoftexchange00@example.com',
             subject: 'Undeliverable: x',
-            headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+            headers: [{ name: 'In-Reply-To', value: s.messageId }, ...EXCHANGE_NDR],
             mime: ndrMime({
               returnedMessageId: s.messageId,
               recipients: [{ address: 'gone@example.com' }],
@@ -627,6 +637,119 @@ describe('handleInboundMessage', () => {
         vi.unstubAllEnvs()
       }
     })
+
+    it('an internal person’s forged report (AuthAs Internal, NDR marks, a human From) is refused', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep, suppressed } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: PAT,
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ...EXCHANGE_NDR, IS_NDR],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@example.com' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      expect(suppressed).toEqual([])
+      await untouched(s.id)
+    })
+
+    it('an internal system sender without a Microsoft NDR mark is refused', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'mailer-daemon@example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@example.com' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      await untouched(s.id)
+    })
+
+    it('a postmaster report from OUR domain with an SPF/DMARC pass is refused unless it came the Exchange way', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'postmaster@example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ANON, eop('example.com')],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@example.com' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      await untouched(s.id)
+
+      const again = await send({ to: 'gone@example.com' })
+      const viaExchange = await handleInboundMessage(
+        msg({
+          from: 'postmaster@example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: again.messageId }, INTERNAL, IS_NDR],
+          mime: ndrMime({
+            returnedMessageId: again.messageId,
+            recipients: [{ address: 'gone@example.com' }]
+          })
+        }),
+        dep
+      )
+      expect(viaExchange.action).toBe('bounce')
+    })
+
+    it('a postmaster on a recipient’s SUBDOMAIN of our domain never verifies by SPF', async () => {
+      const s = await send({ to: 'gone@mail.example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'postmaster@mail.example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ANON, eop('mail.example.com')],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@mail.example.com' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      await untouched(s.id)
+    })
+
+    it('the real Exchange NDR shape counts', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ...EXCHANGE_NDR, IS_NDR],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@example.com', status: '5.1.10' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('bounce')
+      expect((await d('nivaro_mail_log').where({ id: s.id }).first()).delivery_status).toBe(
+        'bounced'
+      )
+    })
   })
 
   it('dry run records what it WOULD do and changes nothing', async () => {
@@ -637,7 +760,7 @@ describe('handleInboundMessage', () => {
       msg({
         from: 'mailer-daemon@example.com',
         subject: 'Undeliverable: x',
-        headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+        headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL, IS_NDR],
         body: 'Delivery has failed to these recipients or groups:\n\ngone@example.com\nuser unknown',
         mime: ndrMime({
           returnedMessageId: s.messageId,
