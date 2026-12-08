@@ -15,8 +15,9 @@
  *                                an unverified report — shown on the send, never counted.
  *   delivery report (delayed)  → proven: the send is marked delayed (else unverified, as above)
  *   automatic reply            → the send is marked auto_reply; never posted anywhere
- *   human reply to a CORE send → posted AS the sender (proved by our own mail system's stamp,
- *                                and on the send's recipient list): a record send → a comment on
+ *   human reply to a CORE send → posted AS the sender (proved: a trusted DMARC pass for the From
+ *                                domain and Graph sender = From; on the send's recipient list —
+ *                                the intended one in test mode): a record send → a comment on
  *                                that record (createCommentAs, every check as them); a chat send
  *                                → a message in that room (postChatMessage, canSeeRoom); a
  *                                partner account → its organisation's thread / room, behind the
@@ -24,12 +25,15 @@
  *   human reply to an EXTENSION send (`<nvr.ext.…>`) → left to the extension that sent it
  *                                (efp-ops bid reply filing); recorded as `extension`
  *
- * dry_run records what it WOULD do (`would_*`) and changes nothing.
+ * dry_run records what it WOULD do (`would_*`, after the same read-only checks live mode makes)
+ * and changes nothing. Writes are idempotent (emailKey) and wait out the maintenance freeze.
  */
+import { createHash } from 'node:crypto'
 import type { MailboxMessage } from '@nivaro/extension-kit'
 import type { FastifyInstance } from 'fastify'
 import type { Knex } from 'knex'
 import { db } from '../../db/index.js'
+import { hasColumn } from '../../lib/column-probe.js'
 import type { User } from '../../types.js'
 import {
   addressFaultOf,
@@ -38,11 +42,18 @@ import {
   type DsnRecipient,
   parseDsn,
   senderProof,
-  storedSubject
+  storedSubject,
+  worthReadingHeaders
 } from './classify.js'
-import { countableFailures, judgeDeliveryReport, readDeliveryReport } from './dsn.js'
+import {
+  countableFailures,
+  judgeDeliveryReport,
+  readDeliveryReport,
+  reportKind,
+  statusPhrase
+} from './dsn.js'
 import { messageIdKind, senderDomain } from './message-id.js'
-import { previewOf, stripQuoted } from './quote.js'
+import { previewOf, quietMailedMentions, stripQuoted } from './quote.js'
 import { type InboundMailState, inboundMailState } from './settings.js'
 import {
   claimInbound,
@@ -52,7 +63,7 @@ import {
   inboundTablesReady,
   type MatchedSend,
   noteAddressBounce,
-  releaseInbound,
+  replyAllowedFrom,
   sendRecipients,
   setDeliveryStatus
 } from './store.js'
@@ -62,8 +73,25 @@ export const EMAIL_VIA_APP = 'nivaro:email'
 /** The marker on a comment written by replying to an email (`nivaro_comments.meta`). */
 export const EMAIL_COMMENT_META = { via: 'email' } as const
 
+/**
+ * The one key a reply's write carries (review 2026-12-08, I1): `email:` + 40 hex of the SHA-256 of
+ * the internet Message-ID (else the Graph id), lower-cased. A comment stores it in its meta
+ * (`email_key`), a chat message as its clientId — a retry after a partial success finds the
+ * write it already made and never posts twice.
+ */
+export function emailKey(message: Pick<MailboxMessage, 'internetMessageId' | 'id'>): string {
+  const basis = String(message.internetMessageId || message.id || '')
+    .trim()
+    .toLowerCase()
+  return `email:${createHash('sha256').update(basis).digest('hex').slice(0, 40)}`
+}
+
 export type PostOutcome =
   | { ok: true; action: 'comment' | 'chat' | 'partner'; target: string; ref: string | null }
+  | { ok: false; refusal: string }
+
+export type CheckOutcome =
+  | { ok: true; action: 'comment' | 'chat' | 'partner' }
   | { ok: false; refusal: string }
 
 export interface HandleDeps {
@@ -77,13 +105,20 @@ export interface HandleDeps {
   personByEmail: (
     address: string
   ) => Promise<{ user: User; isAdmin: boolean } | { refusal: string }>
-  /** Write the reply (live mode only). */
+  /** The read-only checks a post would make (partner wall, record / room access, create
+   *  permission) — dry run and coreTakesReply ask this, never writing anything. */
+  check: (who: { user: User; isAdmin: boolean }, send: MatchedSend) => Promise<CheckOutcome>
+  /** Write the reply (live mode only). `key` = emailKey(message): the write finds an earlier
+   *  attempt's write by it and answers that instead of posting again. */
   post: (
     app: FastifyInstance,
     who: { user: User; isAdmin: boolean },
     send: MatchedSend,
-    text: string
+    text: string,
+    key: string
   ) => Promise<PostOutcome>
+  /** The maintenance write freeze is on: a reply waits (the reader retries it). */
+  frozen: () => Promise<boolean>
   /** An address just became suppressed: write the send path's suppression row + tell admins. */
   suppress: (address: string, reason: string) => Promise<void>
 }
@@ -91,8 +126,17 @@ export interface HandleDeps {
 export interface HandleResult {
   kind: Classified['kind'] | null
   action: InboundAction | null
-  /** Why nothing happened at all (off, another mailbox, not ours…). */
+  /** Why nothing happened at all (off, another mailbox, not ours…): the listener answers
+   *  'skipped' (not mine) to the reader. */
   skipped?: string
+}
+
+/** Thrown (and retried by the reader) while the maintenance write freeze is on. */
+export class InboundFrozenError extends Error {
+  constructor() {
+    super('Maintenance is on: the reply waits until it ends')
+    this.name = 'InboundFrozenError'
+  }
 }
 
 function cleanAddress(a: string | null | undefined): string | null {
@@ -108,12 +152,15 @@ function wouldOf(
   return `would_${action}` as InboundAction
 }
 
+/** System tables never take an emailed reply (review M3 / security L4). */
+const SYSTEM_COLLECTION = /^(?:nivaro_|directus_|__)/i
+
 /** What target a send points at: a chat room, a record, or nothing a reply can land on. */
 export function replyTargetOf(
-  send: MatchedSend
+  send: Pick<MatchedSend, 'collection' | 'item'>
 ): { kind: 'chat'; room: string } | { kind: 'record'; collection: string; item: string } | null {
   if (send.collection === '__chat__' && send.item) return { kind: 'chat', room: send.item }
-  if (send.collection && send.item && !send.collection.startsWith('__'))
+  if (send.collection && send.item && !SYSTEM_COLLECTION.test(send.collection))
     return { kind: 'record', collection: send.collection, item: send.item }
   return null
 }
@@ -125,7 +172,7 @@ async function handleReport(
   message: MailboxMessage,
   headers: Awaited<ReturnType<NonNullable<MailboxMessage['headers']>>>,
   send: MatchedSend,
-  kind: 'dsn_failed' | 'dsn_delayed'
+  guessed: 'dsn_failed' | 'dsn_delayed'
 ): Promise<InboundAction> {
   const at = deps.now()
   const live = state.mode === 'live'
@@ -133,6 +180,13 @@ async function handleReport(
   // A raw message that could not be read now (Graph) throws: the reader tries again. Too large
   // to read (null) = unverified.
   const report = readDeliveryReport(await message.mime())
+  // The report's own delivery-status part decides failed / delayed (never the body text).
+  const kind =
+    reportKind(report) === 'delayed'
+      ? 'dsn_delayed'
+      : reportKind(report) === 'failed'
+        ? 'dsn_failed'
+        : guessed
   // Our own domains: the sending address's and the mailbox's (a report about them is believed
   // only through our Exchange's own path).
   const ownDomains = [await deps.senderAddress(), message.mailbox]
@@ -171,25 +225,24 @@ async function handleReport(
     await finishInbound(deps.k, claim, { action, target, result_ref: mta })
     return action
   }
-  // Only the send's own recipients, from the report's own delivery-status part; the human text
-  // is read only for a reason line when the part gives none.
+  // Only the send's own recipients, from the report's own delivery-status part, each once; the
+  // human text is read only to tell a hard failure from a soft one when the part gives no code.
+  // What is KEPT and shown is a fixed phrase per status code, never the report's own words
+  // (security review L5: whoever wrote the report wrote those).
   const fromText = new Map(
     parseDsn(message.bodyText, sendTo, message.mailbox).map((r) => [r.address, r] as const)
   )
   const failed: DsnRecipient[] = (report ? countableFailures(report, sendTo) : []).map((r) => {
     const text = fromText.get(r.address)
-    const reason = r.diagnostic ?? text?.reason ?? null
     const status = r.status ?? text?.status ?? null
     return {
       address: r.address,
       status,
-      reason,
-      addressFault: addressFaultOf(status, reason ?? '')
+      reason: statusPhrase(status),
+      addressFault: addressFaultOf(status, r.diagnostic ?? text?.reason ?? '')
     }
   })
-  const detail = failed
-    .map((f) => `${f.address}${f.status ? ` ${f.status}` : ''}${f.reason ? ` ${f.reason}` : ''}`)
-    .join('; ')
+  const detail = failed.map((f) => `${f.address}: ${f.reason}`).join('; ')
   const action = live ? 'bounce' : wouldOf('bounce')
   if (live) {
     await setDeliveryStatus(deps.k, send, 'bounced', detail || 'Not delivered', at)
@@ -198,15 +251,13 @@ async function handleReport(
         deps.k,
         f.address,
         f.addressFault,
-        f.reason ?? f.status,
-        send.id,
+        f.reason,
+        send,
         at,
         state.suppress_after
       )
       if (r.becameSuppressed)
-        await deps
-          .suppress(f.address, `address bounced${f.reason ? `: ${f.reason}` : ''}`)
-          .catch(() => undefined)
+        await deps.suppress(f.address, `address bounced: ${f.reason}`).catch(() => undefined)
     }
   }
   await finishInbound(deps.k, claim, {
@@ -215,6 +266,77 @@ async function handleReport(
     result_ref: mta
   })
   return action
+}
+
+/** Everything decided about a person's reply before anything is written. */
+export type ReplyPlan =
+  | { ok: false; skip?: string; refusal: string; proven: boolean }
+  | {
+      ok: true
+      who: { user: User; isAdmin: boolean }
+      action: 'comment' | 'chat' | 'partner'
+      where: string
+      body: string
+    }
+
+/**
+ * Plan a reply to one of OUR core sends: every check live mode makes, read-only (review M5/M6:
+ * dry run and coreTakesReply ask exactly this, so neither ever says yes to a reply core would
+ * then refuse). The order matters only for which refusal is recorded.
+ */
+export async function planReply(
+  deps: Pick<HandleDeps, 'personByEmail' | 'check'>,
+  state: Pick<InboundMailState, 'post_replies'>,
+  message: MailboxMessage,
+  headers: Awaited<ReturnType<NonNullable<MailboxMessage['headers']>>>,
+  send: MatchedSend
+): Promise<ReplyPlan> {
+  if (!state.post_replies)
+    return {
+      ok: false,
+      skip: 'Posting replies is off',
+      refusal: 'Posting replies is off',
+      proven: false
+    }
+  const from = cleanAddress(message.from?.address)
+  const target = replyTargetOf(send)
+  if (!target)
+    return {
+      ok: false,
+      refusal: 'The email it answers is not about a record or a chat',
+      proven: false
+    }
+  if (!from) return { ok: false, refusal: 'The reply has no sender address', proven: false }
+  if (!senderProof(headers, from, cleanAddress(message.sender?.address)))
+    return {
+      ok: false,
+      refusal: 'The sender could not be proven (no DMARC pass for their own domain)',
+      proven: false
+    }
+  if (!replyAllowedFrom(send).includes(from))
+    return {
+      ok: false,
+      refusal: 'The sender was not a recipient of the email they answered',
+      proven: true
+    }
+  const text = stripQuoted(message.bodyText)
+  if (!text)
+    return { ok: false, refusal: 'Nothing was left after removing the quoted email', proven: true }
+  const who = await deps.personByEmail(from)
+  if ('refusal' in who) return { ok: false, refusal: who.refusal, proven: true }
+  const checked = await deps.check(who, send)
+  if (!checked.ok) return { ok: false, refusal: checked.refusal, proven: true }
+  const quiet = quietMailedMentions(text)
+  const body = message.hasAttachments
+    ? `${quiet}\n\n(The email had attachments; they were not added.)`
+    : quiet
+  return {
+    ok: true,
+    who,
+    action: checked.action,
+    where: target.kind === 'chat' ? `chat:${target.room}` : `${target.collection}:${target.item}`,
+    body
+  }
 }
 
 async function handleReply(
@@ -226,47 +348,46 @@ async function handleReply(
   send: MatchedSend
 ): Promise<InboundAction> {
   const live = state.mode === 'live'
-  const from = cleanAddress(message.from?.address)
-  const text = stripQuoted(message.bodyText)
-  const refuse = async (refusal: string): Promise<InboundAction> => {
-    const action: InboundAction = live ? 'refused' : 'would_refuse'
-    await finishInbound(deps.k, claim, { action, refusal, preview: previewOf(text) })
-    return action
-  }
   if (messageIdKind(send.message_id) === 'ext') {
     // An extension's send: its own listener files the reply (efp-ops bid replies).
     await finishInbound(deps.k, claim, { action: 'extension', target: send.template })
     return 'extension'
   }
-  if (!state.post_replies) {
-    await finishInbound(deps.k, claim, { action: 'skipped', refusal: 'Posting replies is off' })
-    return 'skipped'
+  const plan = await planReply(deps, state, message, headers, send)
+  if (!plan.ok) {
+    if (plan.skip) {
+      await finishInbound(deps.k, claim, { action: 'skipped', refusal: plan.refusal })
+      return 'skipped'
+    }
+    // A preview (what they wrote, ≤ 500 characters, read through a logged route) is kept only for
+    // a PROVEN sender's reply to a RECORD email — never a chat email, never unproven mail
+    // (security review M3).
+    const preview =
+      plan.proven && replyTargetOf(send)?.kind === 'record'
+        ? previewOf(stripQuoted(message.bodyText)) || null
+        : null
+    const action: InboundAction = live ? 'refused' : 'would_refuse'
+    await finishInbound(deps.k, claim, { action, refusal: plan.refusal, preview })
+    return action
   }
-  const target = replyTargetOf(send)
-  if (!target) return refuse('The email it answers is not about a record or a chat')
-  if (!from) return refuse('The reply has no sender address')
-  if (!senderProof(headers, from))
-    return refuse('The sender could not be proven (no stamp from our own mail system)')
-  if (!sendRecipients(send.to).includes(from))
-    return refuse('The sender was not a recipient of the email they answered')
-  if (!text) return refuse('Nothing was left after removing the quoted email')
-  const who = await deps.personByEmail(from)
-  if ('refusal' in who) return refuse(who.refusal)
-  const body = message.hasAttachments
-    ? `${text}\n\n(The email had attachments; they were not added.)`
-    : text
-  const where =
-    target.kind === 'chat' ? `chat:${target.room}` : `${target.collection}:${target.item}`
   if (!live) {
-    await finishInbound(deps.k, claim, {
-      action: wouldOf(target.kind === 'chat' ? 'chat' : 'comment'),
-      target: where
-    })
-    return wouldOf(target.kind === 'chat' ? 'chat' : 'comment')
+    await finishInbound(deps.k, claim, { action: wouldOf(plan.action), target: plan.where })
+    return wouldOf(plan.action)
   }
-  if (!deps.app) return refuse('The app is not ready')
-  const posted = await deps.post(deps.app, who, send, body)
-  if (!posted.ok) return refuse(posted.refusal)
+  if (!deps.app) throw new Error('The app is not ready')
+  // The maintenance write freeze covers a person's emailed reply too: it waits (thrown → the
+  // reader retries the message after the freeze), it is never refused for it.
+  if (await deps.frozen()) throw new InboundFrozenError()
+  const posted = await deps.post(deps.app, plan.who, send, plan.body, emailKey(message))
+  if (!posted.ok) {
+    const action: InboundAction = 'refused'
+    const preview =
+      replyTargetOf(send)?.kind === 'record'
+        ? previewOf(stripQuoted(message.bodyText)) || null
+        : null
+    await finishInbound(deps.k, claim, { action, refusal: posted.refusal, preview })
+    return action
+  }
   await finishInbound(deps.k, claim, {
     action: posted.action,
     target: posted.target,
@@ -275,10 +396,25 @@ async function handleReply(
   return posted.action
 }
 
+/** The headers of a message worth reading (security review L6: a flood of unrelated mail costs
+ *  no Graph call each — see classify.ts worthReadingHeaders for what counts). */
+export async function headersFor(
+  message: MailboxMessage
+): Promise<Awaited<ReturnType<NonNullable<MailboxMessage['headers']>>>> {
+  const worth = worthReadingHeaders({
+    mailbox: message.mailbox.toLowerCase(),
+    from: cleanAddress(message.from?.address),
+    subject: message.subject,
+    bodyText: message.bodyText
+  })
+  return worth ? ((await message.headers?.()) ?? []) : []
+}
+
 /**
  * Handle one message. Never throws for a deliberate outcome (refusals are recorded); throws only
- * when something failed that a later try may get past (Graph headers, the database), after
- * letting go of its claim, so the reader retries it.
+ * when something failed that a later try may get past (Graph headers, the database, the
+ * maintenance freeze). Its claim row then stays 'working' and the reader's retry RESUMES it (the
+ * write itself is idempotent by emailKey), so a reply already posted never leaves the log.
  */
 export async function handleInboundMessage(
   message: MailboxMessage,
@@ -291,14 +427,15 @@ export async function handleInboundMessage(
     return { kind: null, action: null, skipped: 'another mailbox' }
   if (!(await inboundTablesReady(deps.k)))
     return { kind: null, action: null, skipped: 'tables missing' }
-  // Recorded already (a reply-all copy, a retry): nothing more.
+  // Recorded already (a reply-all copy, a finished earlier try): nothing more. A row still
+  // 'working' is an earlier try that threw part-way: resumed below.
   const seen = (await deps
     .k('nivaro_mail_inbound')
     .where({ graph_id: message.id.slice(0, 255) })
-    .first('id')) as { id: number } | undefined
-  if (seen) return { kind: null, action: null, skipped: 'seen' }
+    .first('id', 'action')) as { id: number; action: string } | undefined
+  if (seen && seen.action !== 'working') return { kind: null, action: null, skipped: 'seen' }
 
-  const headers = (await message.headers?.()) ?? []
+  const headers = await headersFor(message)
   const from = cleanAddress(message.from?.address)
   const classified = classifyInbound({
     mailbox: message.mailbox.toLowerCase(),
@@ -313,56 +450,62 @@ export async function handleInboundMessage(
     return { kind: classified.kind, action: null, skipped: 'not ours' }
 
   const received = new Date(message.receivedAt)
-  const claim = await claimInbound(deps.k, {
+  const claimed = await claimInbound(deps.k, {
     graph_id: message.id,
     internet_message_id: message.internetMessageId,
     received_at: Number.isNaN(received.getTime()) ? null : received,
     from_address: from,
     subject: storedSubject(message.subject),
     kind: classified.kind,
-    mail_log_id: send?.id ?? null,
+    mail_log_id: send?.mail_log_id ?? null,
     target: null,
     result_ref: null,
     refusal: null,
     preview: null
   })
-  if (claim == null) return { kind: classified.kind, action: null, skipped: 'seen' }
-  try {
-    if (!send) {
-      await finishInbound(deps.k, claim, { action: 'none' })
-      return { kind: classified.kind, action: 'none' }
-    }
-    let action: InboundAction
-    switch (classified.kind) {
-      case 'dsn_failed':
-      case 'dsn_delayed':
-        action = await handleReport(deps, state, claim, message, headers, send, classified.kind)
-        break
-      case 'auto_reply': {
-        action = state.mode === 'live' ? 'auto_reply' : wouldOf('auto_reply')
-        if (state.mode === 'live')
-          await setDeliveryStatus(
-            deps.k,
-            send,
-            'auto_reply',
-            `Automatic reply from ${from ?? 'unknown'}`,
-            deps.now()
-          )
-        await finishInbound(deps.k, claim, { action, target: from })
-        break
-      }
-      case 'reply':
-        action = await handleReply(deps, state, claim, message, headers, send)
-        break
-      default:
-        action = 'none'
-        await finishInbound(deps.k, claim, { action })
-    }
-    return { kind: classified.kind, action }
-  } catch (err) {
-    await releaseInbound(deps.k, claim).catch(() => undefined)
-    throw err
+  if (claimed == null) return { kind: classified.kind, action: null, skipped: 'seen' }
+  const claim = claimed.id
+  if (!send) {
+    await finishInbound(deps.k, claim, { action: 'none' })
+    return { kind: classified.kind, action: 'none' }
   }
+  let action: InboundAction
+  switch (classified.kind) {
+    case 'dsn_failed':
+    case 'dsn_delayed':
+      action = await handleReport(deps, state, claim, message, headers, send, classified.kind)
+      break
+    case 'auto_reply': {
+      action = state.mode === 'live' ? 'auto_reply' : wouldOf('auto_reply')
+      if (state.mode === 'live')
+        await setDeliveryStatus(deps.k, send, 'auto_reply', 'Automatic reply', deps.now())
+      await finishInbound(deps.k, claim, { action, target: from })
+      break
+    }
+    case 'reply':
+      action = await handleReply(deps, state, claim, message, headers, send)
+      break
+    default:
+      action = 'none'
+      await finishInbound(deps.k, claim, { action })
+  }
+  return { kind: classified.kind, action }
+}
+
+/** A comment this reply already wrote (by its emailKey in the comment's meta), or null. */
+export async function commentByEmailKey(
+  k: Knex,
+  collection: string,
+  item: string,
+  key: string
+): Promise<string | null> {
+  if (!/^email:[0-9a-f]{40}$/.test(key)) return null
+  if (!(await hasColumn('nivaro_comments', 'meta'))) return null
+  const row = (await k('nivaro_comments')
+    .where({ collection, item: String(item) })
+    .where('meta', 'like', `%"email_key":"${key}"%`)
+    .first('id')) as { id?: unknown } | undefined
+  return row?.id == null ? null : String(row.id).toLowerCase()
 }
 
 // ── the real dependencies ────────────────────────────────────────────────────
@@ -403,11 +546,64 @@ function commentRefusal(status: number, body: unknown): string {
   return typeof msg === 'string' && msg ? msg.slice(0, 300) : `The comment was refused (${status})`
 }
 
+/** The read-only checks of a post (dry run, coreTakesReply): the same gates the writes below
+ *  pass through, nothing written. */
+async function realCheck(
+  who: { user: User; isAdmin: boolean },
+  send: MatchedSend
+): Promise<CheckOutcome> {
+  const target = replyTargetOf(send)
+  if (!target) return { ok: false, refusal: 'The email it answers is not about a record or a chat' }
+  const { partnerWallOf } = await import('../partner/wall.js')
+  const wall = await partnerWallOf(who.user)
+  if (wall.kind === 'deny') return { ok: false, refusal: 'Their partner account may not write now' }
+  if (target.kind === 'chat') {
+    if (wall.kind === 'partner') {
+      const { outsideSendRefusal } = await import('../chat-outside-rules.js')
+      const refused = await outsideSendRefusal(target.room, String(who.user.id)).catch(() => null)
+      if (refused) return { ok: false, refusal: refused.message.slice(0, 300) }
+      return { ok: true, action: 'partner' }
+    }
+    const { canSeeRoom } = await import('../chat.js')
+    if (!(await canSeeRoom(who.user, target.room)))
+      return { ok: false, refusal: 'They cannot see this chat' }
+    return { ok: true, action: 'chat' }
+  }
+  if (wall.kind === 'partner') {
+    const { partnerRecordTarget } = await import('../../routes/partner/target.js')
+    const { PartnerRefusal } = await import('../partner/errors.js')
+    try {
+      const t = await partnerRecordTarget(wall.caller, target.collection, target.item)
+      if (t.may === 'read')
+        return { ok: false, refusal: 'Their organisation may only read this record' }
+      return { ok: true, action: 'partner' }
+    } catch (err) {
+      if (err instanceof PartnerRefusal)
+        return { ok: false, refusal: 'Their organisation cannot write on this record' }
+      throw err
+    }
+  }
+  const { commentGate } = await import('../../routes/comments.js')
+  const status = await commentGate(
+    { user: who.user, isAdmin: who.isAdmin },
+    target.collection,
+    target.item
+  )
+  if (status !== 200) return { ok: false, refusal: commentRefusal(status, null) }
+  return { ok: true, action: 'comment' }
+}
+
+async function realFrozen(): Promise<boolean> {
+  const { maintenanceState } = await import('../security.js')
+  return (await maintenanceState()).on === true
+}
+
 async function realPost(
   app: FastifyInstance,
   who: { user: User; isAdmin: boolean },
   send: MatchedSend,
-  text: string
+  text: string,
+  key: string
 ): Promise<PostOutcome> {
   const target = replyTargetOf(send)
   if (!target) return { ok: false, refusal: 'The email it answers is not about a record or a chat' }
@@ -424,10 +620,11 @@ async function realPost(
           user: who.user,
           isAdmin: who.isAdmin,
           viaApp: EMAIL_VIA_APP,
-          viaRef: `email reply to mail-log ${send.id}`,
+          viaRef: `email reply to mail-log ${send.mail_log_id ?? send.id}`,
           ...(wall.kind === 'partner' ? { partner: { orgId: wall.caller.orgId } } : {})
         },
-        { room: target.room, message: text, clientId: null, noPreview: true }
+        // The emailKey as clientId: a retry returns the message already stored (duplicate).
+        { room: target.room, message: text, clientId: key, noPreview: true }
       )
       return {
         ok: true,
@@ -449,12 +646,21 @@ async function realPost(
       const t = await partnerRecordTarget(wall.caller, target.collection, target.item)
       if (t.may === 'read')
         return { ok: false, refusal: 'Their organisation may only read this record' }
+      const already = await commentByEmailKey(db, t.view.collection, t.key, key)
+      if (already)
+        return {
+          ok: true,
+          action: 'partner',
+          target: `${t.view.collection}:${t.key}`,
+          ref: already
+        }
       const posted = await postPartnerThreadComment({
         collection: t.view.collection,
         item: t.key,
         orgId: wall.caller.orgId,
         userId: wall.caller.userId,
-        text: cleanCommentText(text)
+        text: cleanCommentText(text),
+        meta: { ...EMAIL_COMMENT_META, email_key: key }
       })
       const { announceRecordAspect } = await import('../record-events.js')
       announceRecordAspect(t.view.collection, t.key, '$comments')
@@ -488,12 +694,20 @@ async function realPost(
       throw err
     }
   }
+  const already = await commentByEmailKey(db, target.collection, target.item, key)
+  if (already)
+    return {
+      ok: true,
+      action: 'comment',
+      target: `${target.collection}:${target.item}`,
+      ref: already
+    }
   const { createCommentAs } = await import('../../routes/comments.js')
   const r = await createCommentAs(
     app,
     { user: who.user, isAdmin: who.isAdmin },
     { collection: target.collection, item: target.item, text },
-    { meta: { ...EMAIL_COMMENT_META } }
+    { meta: { ...EMAIL_COMMENT_META, email_key: key } }
   )
   if (r.status !== 201) return { ok: false, refusal: commentRefusal(r.status, r.body) }
   const id = (r.body as { data?: { id?: unknown } } | null)?.data?.id
@@ -519,7 +733,9 @@ export function realHandleDeps(app: FastifyInstance | null): HandleDeps {
     state: inboundMailState,
     senderAddress: realSenderAddress,
     personByEmail: realPersonByEmail,
+    check: realCheck,
     post: realPost,
+    frozen: realFrozen,
     suppress: realSuppress
   }
 }

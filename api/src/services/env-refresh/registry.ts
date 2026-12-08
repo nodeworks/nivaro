@@ -645,6 +645,24 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
   },
   {
     source: 'core',
+    id: 'core:mail-sends',
+    label: 'Sent-email records (inbound mail matching)',
+    reason:
+      'The Message-IDs of THIS environment’s own sends: a reply or bounce is matched only to mail this environment sent, never to the source’s.',
+    table: 'nivaro_mail_sends',
+    kind: 'table'
+  },
+  {
+    source: 'core',
+    id: 'core:mail-address-status',
+    label: 'Bounced and suppressed addresses heard by the mailbox',
+    reason:
+      'What this environment’s own mailbox heard bounce; the source’s list names failures of mail this environment never sent.',
+    table: 'nivaro_mail_address_status',
+    kind: 'table'
+  },
+  {
+    source: 'core',
     id: 'core:mailbox-messages',
     label: 'Connected mailbox messages already handed over',
     reason: 'Pairs with the kept mailbox connections: what this environment already filed.',

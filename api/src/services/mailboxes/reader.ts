@@ -21,6 +21,7 @@ import {
 import {
   type DeliveryOutcome,
   deliverMailboxMessage,
+  type ListenerResult,
   mailboxListenerCount,
   trimmedError
 } from './listeners.js'
@@ -83,7 +84,8 @@ const SELECT = [
   'internetMessageId',
   'conversationId',
   'hasAttachments',
-  'body'
+  'body',
+  'sender'
 ].join(',')
 
 const PREFER = 'outlook.body-content-type="text", odata.maxpagesize=50'
@@ -95,7 +97,8 @@ export type ReaderDeps = {
   seal: (plain: string) => string
   open: (sealed: string) => string
   notifyAdmins?: (note: { subject: string; message: string }) => Promise<void>
-  deliver?: (message: MailboxMessage) => Promise<DeliveryOutcome>
+  /** `skip` = listener keys that already finished with this message (done / skipped). */
+  deliver?: (message: MailboxMessage, skip: ReadonlySet<string>) => Promise<DeliveryOutcome>
   listenerCount?: () => number
   now?: () => Date
   /** Whole-pass time budget; pages stop being fetched past it. */
@@ -262,6 +265,7 @@ export function toMailboxMessage(
     mailbox,
     subject: typeof item.subject === 'string' ? item.subject : '',
     from: addr(item.from),
+    sender: addr(item.sender),
     to: addrs(item.toRecipients),
     cc: addrs(item.ccRecipients),
     receivedAt: (received ?? new Date(0)).toISOString(),
@@ -283,7 +287,7 @@ export async function claimMessage(
   connectionId: number,
   item: { id: string; internetMessageId: string | null; received: Date | null },
   now: Date
-): Promise<{ id: number; attempts: number } | null> {
+): Promise<{ id: number; attempts: number; state: ListenerState } | null> {
   const key = sha(item.id)
   const imidKey = item.internetMessageId ? sha(item.internetMessageId.trim().toLowerCase()) : null
   const existing = (await k(MESSAGES)
@@ -293,7 +297,15 @@ export async function claimMessage(
       if (imidKey) q.orWhere('imid_key', imidKey)
     })
     .orderBy('id', 'asc')
-    .first('id', 'claimed_at', 'delivered_at', 'attempts', 'failed_at', 'retry_id')) as
+    .first(
+      'id',
+      'claimed_at',
+      'delivered_at',
+      'attempts',
+      'failed_at',
+      'retry_id',
+      'listener_state'
+    )) as
     | {
         id: number
         claimed_at: unknown
@@ -301,6 +313,7 @@ export async function claimMessage(
         attempts: unknown
         failed_at: unknown
         retry_id: unknown
+        listener_state: unknown
       }
     | undefined
   if (existing) {
@@ -327,7 +340,13 @@ export async function claimMessage(
         q.whereNull('claimed_at').orWhere('claimed_at', '<=', cutoff)
       })
       .update({ claimed_at: now, attempts: attempts + 1 })
-    return Number(n) > 0 ? { id: Number(existing.id), attempts: attempts + 1 } : null
+    return Number(n) > 0
+      ? {
+          id: Number(existing.id),
+          attempts: attempts + 1,
+          state: parseListenerState(existing.listener_state)
+        }
+      : null
   }
   try {
     await k(MESSAGES).insert({
@@ -345,7 +364,29 @@ export async function claimMessage(
   const row = (await k(MESSAGES)
     .where({ connection_id: connectionId, message_key: key })
     .first('id')) as { id: number } | undefined
-  return row ? { id: Number(row.id), attempts: 1 } : null
+  return row ? { id: Number(row.id), attempts: 1, state: {} } : null
+}
+
+/** Per listener key, what it answered for this message on earlier attempts
+ *  (nivaro_mailbox_messages.listener_state, JSON). */
+export type ListenerState = Record<string, ListenerResult>
+
+export function parseListenerState(v: unknown): ListenerState {
+  if (v == null || v === '') return {}
+  try {
+    const raw = typeof v === 'string' ? JSON.parse(v) : v
+    const out: ListenerState = {}
+    if (raw && typeof raw === 'object')
+      for (const [k, r] of Object.entries(raw as Record<string, unknown>))
+        if (r === 'done' || r === 'skipped' || r === 'failed') out[k.slice(0, 200)] = r
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function stateJson(state: ListenerState): string | null {
+  return Object.keys(state).length ? JSON.stringify(state).slice(0, 4000) : null
 }
 
 /** Let a claim go to wait for the retry step (Graph id kept), or mark it failed at the limit. */
@@ -355,7 +396,8 @@ async function releaseForRetry(
   claim: number,
   attempts: number,
   graphId: string,
-  now: () => Date
+  now: () => Date,
+  state?: ListenerState
 ): Promise<void> {
   const failed = attempts >= MAX_DELIVERY_ATTEMPTS
   await deps
@@ -365,7 +407,8 @@ async function releaseForRetry(
       attempts,
       claimed_at: null,
       retry_id: failed ? null : graphId,
-      failed_at: failed ? now() : null
+      failed_at: failed ? now() : null,
+      ...(state ? { listener_state: stateJson(state) } : {})
     })
   if (failed) out.failedMessages++
   else out.retrying++
@@ -373,10 +416,13 @@ async function releaseForRetry(
 
 /**
  * Hand one claimed message to the listeners and record the outcome; `attempts` already counts
- * this one. Delivered when at least one listener took it (a retry would repeat it for that one).
- * When EVERY listener failed (or the hand-over itself threw) the claim is let go with the Graph id
- * kept, so a later run tries again — at MAX_DELIVERY_ATTEMPTS it is marked failed and counted.
- * When no listener was enabled at all it waits without spending the attempt.
+ * this one. PER LISTENER (security / code review 2026-12-08): a listener that finished with it on
+ * an earlier attempt (done, or 'skipped' = not its message) is not called again; the message is
+ * delivered only when NO listener failed. When any listener failed (or the hand-over itself
+ * threw) the claim is let go with the Graph id kept and each listener's answer stored, so a later
+ * run hands it to the failed ones only — at MAX_DELIVERY_ATTEMPTS it is marked failed, counted
+ * on the card per extension. When no listener was enabled at all it waits without spending the
+ * attempt.
  */
 async function handOver(
   deps: ReaderDeps,
@@ -384,33 +430,50 @@ async function handOver(
   claim: number,
   attempts: number,
   message: MailboxMessage,
-  deliver: (m: MailboxMessage) => Promise<DeliveryOutcome>,
-  now: () => Date
+  deliver: (m: MailboxMessage, skip: ReadonlySet<string>) => Promise<DeliveryOutcome>,
+  now: () => Date,
+  prior: ListenerState = {}
 ): Promise<void> {
-  let delivered: DeliveryOutcome = { listeners: 0, failed: 0 }
+  const skip = new Set(
+    Object.entries(prior)
+      .filter(([, r]) => r === 'done' || r === 'skipped')
+      .map(([k]) => k)
+  )
+  let delivered: DeliveryOutcome = { listeners: 0, failed: 0, results: {} }
   let threw = false
   try {
-    delivered = await deliver(message)
+    delivered = await deliver(message, skip)
   } catch (err) {
     threw = true
     deps.log?.({ error: trimmedError(err), mailbox: message.mailbox }, 'mailbox delivery failed')
   }
   out.listenerFailures += delivered.failed
-  if (!threw && delivered.listeners === 0) {
-    // Every listening extension was turned off meanwhile: nobody got it, nobody failed on it.
-    await releaseForRetry(deps, out, claim, Math.max(0, attempts - 1), message.id, now)
+  const state: ListenerState = { ...prior, ...(delivered.results ?? {}) }
+  // A listener that failed before and was not called now (its extension is off) is still owed.
+  const owed = Object.entries(prior).some(
+    ([k, r]) => r === 'failed' && !(delivered.results && k in delivered.results)
+  )
+  const answered = Object.keys(delivered.results ?? {}).length
+  if (!threw && answered === 0 && (owed || skip.size === 0)) {
+    // Nobody got it this time (every listening extension was turned off meanwhile): nobody
+    // failed on it either, so the attempt is given back.
+    await releaseForRetry(deps, out, claim, Math.max(0, attempts - 1), message.id, now, state)
     return
   }
-  const allFailed = threw || delivered.failed >= delivered.listeners
-  if (!allFailed) {
+  if (!threw && delivered.failed === 0 && !owed) {
     await deps
       .k(MESSAGES)
       .where({ id: claim })
-      .update({ delivered_at: now(), claimed_at: null, retry_id: null })
+      .update({
+        delivered_at: now(),
+        claimed_at: null,
+        retry_id: null,
+        listener_state: stateJson(state)
+      })
     out.delivered++
     return
   }
-  await releaseForRetry(deps, out, claim, attempts, message.id, now)
+  await releaseForRetry(deps, out, claim, attempts, message.id, now, state)
 }
 
 /**
@@ -427,7 +490,7 @@ async function retryWaiting(
   out: ConnectionOutcome,
   row: MailboxConnectionRow,
   token: string,
-  deliver: (m: MailboxMessage) => Promise<DeliveryOutcome>,
+  deliver: (m: MailboxMessage, skip: ReadonlySet<string>) => Promise<DeliveryOutcome>,
   now: () => Date,
   deadline: number
 ): Promise<void> {
@@ -445,11 +508,12 @@ async function retryWaiting(
     })
     .orderBy('id', 'asc')
     .limit(RETRIES_PER_RUN)
-    .select('id', 'retry_id', 'attempts', 'first_down_at')) as Array<{
+    .select('id', 'retry_id', 'attempts', 'first_down_at', 'listener_state')) as Array<{
     id: number
     retry_id: string
     attempts: number | string | null
     first_down_at: unknown
+    listener_state: unknown
   }>
   for (const w of waiting) {
     if (Date.now() >= deadline) return
@@ -527,7 +591,16 @@ async function retryWaiting(
       continue
     }
     const message = toMailboxMessage(mailbox, item, token, fetchImpl)
-    await handOver(deps, out, Number(w.id), attempts, message, deliver, now)
+    await handOver(
+      deps,
+      out,
+      Number(w.id),
+      attempts,
+      message,
+      deliver,
+      now,
+      parseListenerState(w.listener_state)
+    )
   }
 }
 
@@ -587,7 +660,9 @@ async function readOne(
   const fetchImpl = deps.fetch ?? (globalThis.fetch as FetchLike)
   const now = deps.now ?? (() => new Date())
   const deliver =
-    deps.deliver ?? ((m: MailboxMessage) => deliverMailboxMessage(m, { log: deps.log }))
+    deps.deliver ??
+    ((m: MailboxMessage, skip: ReadonlySet<string>) =>
+      deliverMailboxMessage(m, { log: deps.log, skip }))
   const mailbox = String(row.mailbox_address)
   const out: ConnectionOutcome = {
     id: Number(row.id),
@@ -677,7 +752,7 @@ async function readOne(
           continue
         }
         const message = toMailboxMessage(mailbox, item, token, fetchImpl)
-        await handOver(deps, out, claim.id, claim.attempts, message, deliver, now)
+        await handOver(deps, out, claim.id, claim.attempts, message, deliver, now, claim.state)
       }
       const next = json['@odata.nextLink']
       const delta = json['@odata.deltaLink']

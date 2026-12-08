@@ -1,4 +1,4 @@
-import type { MailboxMessage } from '@nivaro/extension-kit'
+import type { MailboxListenerResult, MailboxMessage } from '@nivaro/extension-kit'
 
 /**
  * Who hears a new connected-mailbox message (`ctx.mailboxes.onMessage`).
@@ -11,7 +11,7 @@ import type { MailboxMessage } from '@nivaro/extension-kit'
 
 export type { MailboxMessage } from '@nivaro/extension-kit'
 
-type Listener = (message: MailboxMessage) => void | Promise<void>
+type Listener = (message: MailboxMessage) => MailboxListenerResult | Promise<MailboxListenerResult>
 
 const listeners = new Map<string, Listener[]>()
 
@@ -55,18 +55,46 @@ export function trimmedError(err: unknown): string {
   return m.replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 
-export type DeliveryOutcome = { listeners: number; failed: number }
+/** One listener's answer for one message: took it and succeeded, not its message, or failed
+ *  (threw / hung) — a failed one is handed this message again on a later run. */
+export type ListenerResult = 'done' | 'skipped' | 'failed'
+
+export type DeliveryOutcome = {
+  /** Listeners that TOOK the message this time (done or failed; a skip is not taking it). */
+  listeners: number
+  failed: number
+  /** Per listener key (`<extension>#<n>`), what it answered this time. */
+  results: Record<string, ListenerResult>
+}
+
+/** A listener's stable key: its extension and its place among that extension's listeners. */
+export function listenerKey(extension: string, index: number): string {
+  return `${extension}#${index}`
+}
+
+/** The extension a listener key belongs to. */
+export function listenerExtension(key: string): string {
+  const i = key.lastIndexOf('#')
+  return i > 0 ? key.slice(0, i) : key
+}
 
 /**
- * Hand one message to every listener of every enabled extension, one after another. Never throws.
+ * Hand one message to the listeners of every enabled extension, one after another. Never throws.
+ * `skip` = listener keys that already finished with this message on an earlier attempt (done or
+ * skipped): they are not called again, so a retry reaches only the ones that failed or never
+ * answered. A disabled extension's listeners are left out (no answer recorded for them).
  */
 export async function deliverMailboxMessage(
   message: MailboxMessage,
-  opts: { timeoutMs?: number; log?: (obj: unknown, msg: string) => void } = {}
+  opts: {
+    timeoutMs?: number
+    log?: (obj: unknown, msg: string) => void
+    skip?: ReadonlySet<string>
+  } = {}
 ): Promise<DeliveryOutcome> {
   const timeoutMs = opts.timeoutMs ?? LISTENER_TIMEOUT_MS
   const log = opts.log ?? ((obj, msg) => console.error(obj, msg))
-  const out: DeliveryOutcome = { listeners: 0, failed: 0 }
+  const out: DeliveryOutcome = { listeners: 0, failed: 0, results: {} }
   for (const [extension, list] of [...listeners]) {
     let enabled = true
     try {
@@ -75,11 +103,12 @@ export async function deliverMailboxMessage(
       enabled = true
     }
     if (!enabled) continue
-    for (const fn of list) {
-      out.listeners++
+    for (const [index, fn] of list.entries()) {
+      const key = listenerKey(extension, index)
+      if (opts.skip?.has(key)) continue
       let timer: NodeJS.Timeout | undefined
       try {
-        await Promise.race([
+        const answer = await Promise.race([
           Promise.resolve().then(() => fn(message)),
           new Promise<never>((_, reject) => {
             timer = setTimeout(
@@ -89,8 +118,15 @@ export async function deliverMailboxMessage(
             timer.unref?.()
           })
         ])
+        if (answer === 'skipped') out.results[key] = 'skipped'
+        else {
+          out.results[key] = 'done'
+          out.listeners++
+        }
       } catch (err) {
+        out.listeners++
         out.failed++
+        out.results[key] = 'failed'
         try {
           // Only a trimmed message: an extension's error may quote the mail's subject or body.
           log(

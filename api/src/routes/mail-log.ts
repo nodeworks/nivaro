@@ -1,6 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
-import { hasColumn } from '../lib/column-probe.js'
 import { authenticate, requireAdmin, requireAdminOrPermission } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
 import { MAIL_RESEND } from '../services/core-permissions/admin-abilities.js'
@@ -219,17 +218,31 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
       q = w(q)
       countQ = w(countQ)
     }
-    // Inbound mail (migration 608): the delivery report heard back for a send (probed).
-    const delivery = await hasColumn('nivaro_mail_log', 'delivery_status')
-    if (req.query.delivery && ['bounced', 'delayed', 'auto_reply'].includes(req.query.delivery)) {
+    // Inbound mail (migration 608): the delivery report heard back for a send — read from the
+    // side table nivaro_mail_sends (the mail log itself carries no inbound-mail column).
+    const { sendsTableReady, withDelivery, SENDS_TABLE } = await import(
+      '../services/inbound-mail/message-id.js'
+    )
+    const delivery = await sendsTableReady()
+    if (
+      req.query.delivery &&
+      ['bounced', 'delayed', 'auto_reply', 'unverified'].includes(req.query.delivery)
+    ) {
       const w = (qb: typeof q) =>
-        delivery ? qb.where({ delivery_status: req.query.delivery }) : qb.whereRaw('1 = 0')
+        delivery
+          ? qb.whereIn(
+              'id',
+              db(SENDS_TABLE)
+                .where({ delivery_status: req.query.delivery })
+                .whereNotNull('mail_log_id')
+                .select('mail_log_id')
+            )
+          : qb.whereRaw('1 = 0')
       q = w(q)
       countQ = w(countQ)
     }
     const cols = ['id', 'to', 'subject', 'template', 'status', 'error', 'created_at']
     if (trail) cols.push('resend_of')
-    if (delivery) cols.push('delivery_status', 'delivery_detail', 'delivery_at')
     // Migration 536: a failed original's pending automatic retry ("Retrying at 4:15 PM").
     if (await hasRetryColumns()) cols.push('retry_at', 'retry_count')
     let rows: Array<Record<string, unknown> & { id: number }>
@@ -261,7 +274,7 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
     // One windowed read for the page's originals, never a query per row.
     const originals = rows.filter((r) => r.resend_of == null).map((r) => Number(r.id))
     const summaries = trail ? await resendSummaries(originals) : new Map()
-    const shown = rows
+    const shown = delivery ? await withDelivery(rows) : rows
     return {
       data: shown.map((r) => ({
         ...r,
@@ -276,8 +289,10 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
   })
 
   app.get<{ Params: { id: string } }>('/:id', async (req, reply) => {
-    const row = await db('nivaro_mail_log').where('id', req.params.id).first()
-    if (!row) return reply.code(404).send({ error: 'Not found' })
+    const found = await db('nivaro_mail_log').where('id', req.params.id).first()
+    if (!found) return reply.code(404).send({ error: 'Not found' })
+    const { withDelivery } = await import('../services/inbound-mail/message-id.js')
+    const [row] = (await withDelivery([found])) as any[]
     const reach = await holderReach(req, row)
     if (!reach || (reach === 'record' && isPrivateMail(row)))
       return reply.code(404).send({ error: 'Not found' })
@@ -466,8 +481,6 @@ export async function mailLogReadRoutes(app: FastifyInstance) {
       }
       const cols = ['id', 'to', 'subject', 'template', 'status', 'error', 'created_at']
       if (await hasResendColumns()) cols.push('resend_of')
-      if (await hasColumn('nivaro_mail_log', 'delivery_status'))
-        cols.push('delivery_status', 'delivery_detail', 'delivery_at')
       const rows = await db('nivaro_mail_log')
         .where((q) => {
           q.where({ collection, item })
@@ -482,7 +495,8 @@ export async function mailLogReadRoutes(app: FastifyInstance) {
         .orderBy('id', 'desc')
         .limit(50)
         .select(cols)
-      return reply.send({ data: rows })
+      const { withDelivery } = await import('../services/inbound-mail/message-id.js')
+      return reply.send({ data: await withDelivery(rows as Array<{ id: unknown }>) })
     }
   )
 }

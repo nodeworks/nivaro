@@ -1,15 +1,23 @@
+import type { ReadinessResult } from '@nivaro/extension-kit'
 import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
 import { isNivaroCloud } from '../deployment-mode.js'
 import { decryptValue, encryptValue } from '../encryption.js'
 import { graphAppCredentials } from '../graph-directory.js'
 import { registerReadinessCheck } from '../readiness.js'
-import { appModeAllowlist } from './allowlist.js'
-import { type AppMailRead, appMailReadPermission } from './app-permission.js'
-import { mailboxListenerCount } from './listeners.js'
+import { appModeAllowlist, mailboxAppRegistration, separateAppRegistration } from './allowlist.js'
+import {
+  type AppMailRead,
+  type AppReach,
+  appMailReadPermission,
+  appModeReach,
+  TENANT_WIDE_WARNING
+} from './app-permission.js'
+import type { AppRegistration } from './graph.js'
 import { type PassResult, runMailboxReadPass } from './reader.js'
 import { judgeMailboxes } from './readiness.js'
 import {
+  type FailedCount,
   failedCounts,
   listConnections,
   mailboxTablesReady,
@@ -104,7 +112,44 @@ export type MailboxStatus = {
   /** Whether the app token carries the APPLICATION permission Mail.Read (add a mailbox by its
    *  address, no sign-in). Null = not asked: no registration, or no allowlist (app mode off). */
   app_mail_read: AppMailRead | null
+  /** How far the app's permission reaches: one mailbox NOT on the allowlist probed (security
+   *  review M4). Null = not asked (app mode off, or Mail.Read not granted). */
+  app_reach: AppReach | null
+  /** MAILBOX_APP_CLIENT_ID + _SECRET set: app mode uses its own registration (recommended). */
+  app_separate_registration: boolean
   connections: PublicMailboxConnection[]
+}
+
+/** Up to 10 active people of this app at the allowlist's domains: the mailboxes the reach probe
+ *  may try (it skips any on the list). */
+async function reachCandidates(allowlist: string[]): Promise<string[]> {
+  const domains = [...new Set(allowlist.map((a) => a.slice(a.lastIndexOf('@') + 1)))].slice(0, 5)
+  if (!domains.length) return []
+  try {
+    const rows = (await db('nivaro_users')
+      .where('status', 'active')
+      .whereNull('account_kind')
+      .where((q) => {
+        for (const d of domains)
+          q.orWhereRaw('LOWER(email) LIKE ?', [`%@${d.replace(/[%_]/g, '')}`])
+      })
+      .limit(10)
+      .select('email')) as Array<{ email?: unknown }>
+    return rows.map((r) => String(r.email ?? '').toLowerCase()).filter((e) => e.includes('@'))
+  } catch {
+    return []
+  }
+}
+
+/** The reach probe, when app mode could be used at all (shared with readiness). */
+async function appReachNow(
+  reg: AppRegistration | null,
+  allowlist: string[],
+  mailRead: AppMailRead | null,
+  fresh?: boolean
+): Promise<AppReach | null> {
+  if (!reg || !allowlist.length || mailRead?.state !== 'granted') return null
+  return appModeReach(reg, allowlist, await reachCandidates(allowlist), { fresh })
 }
 
 export async function mailboxStatus(opts: { fresh?: boolean } = {}): Promise<MailboxStatus> {
@@ -116,16 +161,20 @@ export async function mailboxStatus(opts: { fresh?: boolean } = {}): Promise<Mai
       listeners: 0,
       app_allowlist: [],
       app_mail_read: null,
+      app_reach: null,
+      app_separate_registration: false,
       connections: []
     }
   const reg = await graphAppCredentials().catch(() => null)
   const configured = Boolean(reg?.tenant && reg.clientId && reg.secret)
   const connections = (await mailboxTablesReady(db)) ? await publicConnections() : []
   const allowlist = appModeAllowlist()
-  const appMailRead =
+  const appReg =
     reg && configured && allowlist.length > 0
-      ? await appMailReadPermission(reg, { fresh: opts.fresh })
+      ? await mailboxAppRegistration(async () => reg).catch(() => null)
       : null
+  const appMailRead = appReg ? await appMailReadPermission(appReg, { fresh: opts.fresh }) : null
+  const appReach = await appReachNow(appReg, allowlist, appMailRead, opts.fresh).catch(() => null)
   return {
     ...avail,
     configured,
@@ -134,12 +183,14 @@ export async function mailboxStatus(opts: { fresh?: boolean } = {}): Promise<Mai
     ),
     app_allowlist: allowlist,
     app_mail_read: appMailRead,
+    app_reach: appReach,
+    app_separate_registration: separateAppRegistration(),
     connections
   }
 }
 
 async function publicConnections(): Promise<PublicMailboxConnection[]> {
-  const failed = await failedCounts(db).catch(() => new Map<number, number>())
+  const failed = await failedCounts(db).catch(() => new Map<number, FailedCount>())
   return (await listConnections(db)).map((r) => publicConnection(r, failed))
 }
 
@@ -156,7 +207,27 @@ export function registerMailboxReadiness(): void {
       if (!mailboxesAvailable().available)
         return { status: 'pass', detail: 'Not available in Nivaro Cloud.' }
       const rows = (await mailboxTablesReady(db)) ? await publicConnections() : null
-      return judgeMailboxes(rows, { listeners: mailboxListenerCount() })
+      // Only listeners that act now (core inbound mail counts only while it is on), the same
+      // count the read job uses.
+      const { activeMailboxListenerCount } = await import('../inbound-mail/listener.js')
+      const judged = judgeMailboxes(rows, { listeners: await activeMailboxListenerCount() })
+      // App mode in use: does its permission reach past the list? (security review M4)
+      const appInUse = (rows ?? []).some((c) => c.enabled && c.auth_mode === 'app')
+      if (!appInUse) return judged
+      const allowlist = appModeAllowlist()
+      const reg = await graphAppCredentials().catch(() => null)
+      const appReg = reg ? await mailboxAppRegistration(async () => reg).catch(() => null) : null
+      const mailRead = appReg ? await appMailReadPermission(appReg).catch(() => null) : null
+      const reach = await appReachNow(appReg, allowlist, mailRead).catch(() => null)
+      return withAppReach(judged, reach)
     }
   })
+}
+
+/** Readiness: a tenant-wide app permission is a warning of its own, beside any other. */
+export function withAppReach(judged: ReadinessResult, reach: AppReach | null): ReadinessResult {
+  if (reach?.state !== 'tenant_wide') return judged
+  const line = TENANT_WIDE_WARNING
+  if (judged.status === 'pass') return { status: 'warn', detail: line, blockers: [line] }
+  return { ...judged, blockers: [...(judged.blockers ?? []), line] }
 }

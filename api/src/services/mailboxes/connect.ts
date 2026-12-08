@@ -1,5 +1,5 @@
 import type { Knex } from 'knex'
-import { appModeRefusal } from './allowlist.js'
+import { appModeRefusal, mailboxAppRegistration } from './allowlist.js'
 import {
   type AppRegistration,
   appGraphToken,
@@ -106,7 +106,8 @@ export async function tokenForConnection(
     if (refusal) throw new MailboxError(refusal, 403, 'MAILBOX_NOT_ALLOWED')
   }
   if (connectionMode(row) === 'app')
-    return (await appGraphToken(await deps.registration(), fetchImpl)).accessToken
+    return (await appGraphToken(await mailboxAppRegistration(deps.registration), fetchImpl))
+      .accessToken
   if (!row.refresh_token)
     throw new MailboxError(
       'No stored sign-in — connect the mailbox (or switch it to the app permission)',

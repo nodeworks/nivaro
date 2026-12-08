@@ -89,7 +89,7 @@ export function normalizeInboundSettings(raw: unknown): InboundMailSettings {
     claim_unmatched: s.claim_unmatched === true,
     post_replies: s.post_replies === undefined ? true : s.post_replies === true,
     suppress_after:
-      Number.isInteger(n) && n >= 1 && n <= 10 ? n : INBOUND_MAIL_DEFAULTS.suppress_after
+      Number.isInteger(n) && n >= 2 && n <= 10 ? n : INBOUND_MAIL_DEFAULTS.suppress_after
   }
 }
 
@@ -112,7 +112,8 @@ export function mergeInboundPatch(
     bad.mailbox = 'Not an email address'
   if (p.suppress_after !== undefined) {
     const n = Number(p.suppress_after)
-    if (!Number.isInteger(n) || n < 1 || n > 10) bad.suppress_after = 'A whole number from 1 to 10'
+    if (!Number.isInteger(n) || n < 2 || n > 10)
+      bad.suppress_after = 'A whole number from 2 to 10 (one email bouncing never stops mail)'
   }
   if (Object.keys(bad).length) throw new InboundSettingsError(bad)
   return normalizeInboundSettings({

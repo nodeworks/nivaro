@@ -43,6 +43,8 @@ export const SAFETY_TABLES: readonly string[] = [
   'nivaro_erp_submissions',
   'nivaro_outbox',
   'nivaro_mail_log',
+  'nivaro_mail_sends',
+  'nivaro_mail_inbound',
   'nivaro_push_subscriptions',
   'nivaro_teams_links',
   'nivaro_mailbox_connections',
@@ -298,19 +300,30 @@ export async function runSafetyPass(
     return { count: n }
   })
 
-  // Inbound mail (migration 608): the copied mail log names the SOURCE's Message-IDs. Cleared, so a
-  // reply or bounce to the source's mail is never matched (and acted on) here.
-  await step('mail-message-ids', 'Message-IDs of the source’s sent emails — cleared', async () => {
-    const have = await columnsOf(sql, db, 'nivaro_mail_log')
-    if (!have.includes('message_id')) return none
-    const T = qtable(db, 'nivaro_mail_log', dial)
-    const n = await count(`SELECT COUNT(*) AS n FROM ${T} WHERE ${c('message_id')} IS NOT NULL`)
-    if (!o.dry && n)
-      await sql.raw(
-        `UPDATE ${T} SET ${c('message_id')} = NULL WHERE ${c('message_id')} IS NOT NULL`
-      )
-    return { count: n }
-  })
+  // Inbound mail (migration 608): the target KEEPS its own send records and inbound log (the keep
+  // set), so a reply or bounce to the source's mail is never matched here. Their links into the
+  // mail log now point at the source's copy (other rows, same numbers): cleared.
+  await step(
+    'mail-send-links',
+    'Links from kept sent-email records to the copied mail log — cleared',
+    async () => {
+      let total = 0
+      for (const table of ['nivaro_mail_sends', 'nivaro_mail_inbound']) {
+        const have = await columnsOf(sql, db, table)
+        if (!have.includes('mail_log_id')) continue
+        const T = qtable(db, table, dial)
+        const n = await count(
+          `SELECT COUNT(*) AS n FROM ${T} WHERE ${c('mail_log_id')} IS NOT NULL`
+        )
+        if (!o.dry && n)
+          await sql.raw(
+            `UPDATE ${T} SET ${c('mail_log_id')} = NULL WHERE ${c('mail_log_id')} IS NOT NULL`
+          )
+        total += n
+      }
+      return { count: total }
+    }
+  )
 
   await step('mail-retries', 'Failed emails waiting for an automatic retry — held', async () => {
     const have = await columnsOf(sql, db, 'nivaro_mail_log')

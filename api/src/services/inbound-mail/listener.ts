@@ -3,7 +3,13 @@ import type { FastifyInstance } from 'fastify'
 import { db } from '../../db/index.js'
 import { mailboxListenerCount, registerMailboxListener } from '../mailboxes/listeners.js'
 import { classifyInbound } from './classify.js'
-import { handleInboundMessage, realHandleDeps } from './handle.js'
+import {
+  type HandleDeps,
+  handleInboundMessage,
+  headersFor,
+  planReply,
+  realHandleDeps
+} from './handle.js'
 import { messageIdKind } from './message-id.js'
 import { inboundMailState } from './settings.js'
 import { findSend, inboundTablesReady } from './store.js'
@@ -19,7 +25,10 @@ export const INBOUND_LISTENER_ID = 'nivaro-core:inbound-mail'
 export function registerInboundMailListener(app: FastifyInstance): void {
   if (mailboxListenerCount(INBOUND_LISTENER_ID) > 0) return
   registerMailboxListener(INBOUND_LISTENER_ID, async (message) => {
-    await handleInboundMessage(message, realHandleDeps(app))
+    // Off, another mailbox, not one of this environment's sends: 'skipped' ("not mine"), never
+    // success — the reader then judges the message by the listeners that DID take it (review C1).
+    const r = await handleInboundMessage(message, realHandleDeps(app))
+    return r.skipped && r.skipped !== 'seen' ? 'skipped' : undefined
   })
 }
 
@@ -35,20 +44,25 @@ export async function activeMailboxListenerCount(): Promise<number> {
 }
 
 /**
- * ctx.mailboxes.coreTakesReply (the efp-ops / core split): true when core inbound mail will POST
- * this message itself — it is on, live, posting replies, reading this mailbox, and the message is
- * a person's reply naming one of this environment's CORE sends (not an `nvr.ext.` one). An
+ * ctx.mailboxes.coreTakesReply (the efp-ops / core split): true only when core inbound mail WILL
+ * POST this message itself (security review L7, code review M5) — it is on, live, posting
+ * replies, reading this mailbox, the message is a person's reply naming one of this
+ * environment's CORE sends (not an `nvr.ext.` one), and every check the post makes passes
+ * (sender proof, recipient, target, the person, their access: planReply, read-only). An
  * extension that would also file it (efp-ops bid replies, by bid number) then leaves it to core,
- * so one reply is never written twice. False in every other case — including dry run and off —
- * so the extension keeps filing exactly as before.
+ * so one reply is never written twice; in every other case — refused, dry run, off — the
+ * extension keeps filing exactly as before.
  */
-export async function coreTakesReply(message: MailboxMessage): Promise<boolean> {
+export async function coreTakesReply(
+  message: MailboxMessage,
+  deps: Pick<HandleDeps, 'senderAddress' | 'personByEmail' | 'check'> = realHandleDeps(null)
+): Promise<boolean> {
   const state = await inboundMailState()
   if (!state.active || state.mode !== 'live' || !state.post_replies) return false
-  const target = state.mailbox ?? (await realHandleDeps(null).senderAddress())
+  const target = state.mailbox ?? (await deps.senderAddress())
   if (!target || message.mailbox.toLowerCase() !== target) return false
   if (!(await inboundTablesReady(db))) return false
-  const headers = (await message.headers?.()) ?? []
+  const headers = await headersFor(message)
   const from = String(message.from?.address ?? '').toLowerCase() || null
   const c = classifyInbound({
     mailbox: message.mailbox.toLowerCase(),
@@ -59,5 +73,7 @@ export async function coreTakesReply(message: MailboxMessage): Promise<boolean> 
   })
   if (c.kind !== 'reply') return false
   const send = await findSend(db, c.ids)
-  return !!send && messageIdKind(send.message_id) === 'core'
+  if (!send || messageIdKind(send.message_id) !== 'core') return false
+  const plan = await planReply(deps, state, message, headers, send)
+  return plan.ok
 }

@@ -29,7 +29,11 @@ import { longText } from '../portable-ddl.js'
  *                                message every listener failed on, retried by later runs up to 5
  *                                times, then failed_at (counted on the Settings card + readiness);
  *                                first_down_at = first time its read found Graph down (429/5xx/no
- *                                answer; spends no attempt), failed after 24 h of that
+ *                                answer; spends no attempt), failed after 24 h of that;
+ *                                listener_state = JSON {"<extension>#<n>": done|skipped|failed}:
+ *                                what each listener answered, so a retry reaches only the
+ *                                listeners that failed and a message is delivered only when none
+ *                                did (the card counts failures per extension)
  */
 export async function up(knex: Knex): Promise<void> {
   if (!(await knex.schema.hasTable('nivaro_mailbox_connections'))) {
@@ -77,6 +81,7 @@ export async function up(knex: Knex): Promise<void> {
       longText(t, knex, 'retry_id').nullable()
       t.dateTime('failed_at').nullable()
       t.dateTime('first_down_at').nullable()
+      longText(t, knex, 'listener_state').nullable()
       t.unique(['connection_id', 'message_key'], {
         indexName: 'ux_nivaro_mailbox_messages_key'
       })
@@ -100,6 +105,10 @@ export async function up(knex: Knex): Promise<void> {
     if (!(await knex.schema.hasColumn('nivaro_mailbox_messages', 'first_down_at')))
       await knex.schema.alterTable('nivaro_mailbox_messages', (t) => {
         t.dateTime('first_down_at').nullable()
+      })
+    if (!(await knex.schema.hasColumn('nivaro_mailbox_messages', 'listener_state')))
+      await knex.schema.alterTable('nivaro_mailbox_messages', (t) => {
+        longText(t, knex, 'listener_state').nullable()
       })
   }
 }

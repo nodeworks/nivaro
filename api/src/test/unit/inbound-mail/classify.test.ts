@@ -212,31 +212,44 @@ describe('parseDsn', () => {
   })
 })
 
-describe('senderProof', () => {
-  it('trusts Exchange’s own internal stamp', () => {
-    expect(
-      senderProof(
-        [{ name: 'X-MS-Exchange-Organization-AuthAs', value: 'Internal' }],
-        'pat@example.com'
-      )
-    ).toBe('internal')
-  })
-  const EOP = (from: string, dmarc = 'pass') => ({
+describe('senderProof (round 1: one proof for every sender)', () => {
+  const EOP = (from: string, dmarc = 'pass', compauth?: string) => ({
     name: 'Authentication-Results',
-    value: `mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.7) smtp.mailfrom=${from}; dkim=pass (signature was verified) header.d=${from};dmarc=${dmarc} action=none header.from=${from};compauth=${dmarc === 'pass' ? 'pass' : 'fail'} reason=100`
+    value: `mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.7) smtp.mailfrom=${from}; dkim=pass (signature was verified) header.d=${from};dmarc=${dmarc} action=none header.from=${from};compauth=${compauth ?? (dmarc === 'pass' ? 'pass' : 'fail')} reason=100`
   })
   const ANON = { name: 'X-MS-Exchange-Organization-AuthAs', value: 'Anonymous' }
+  const INTERNAL = { name: 'X-MS-Exchange-Organization-AuthAs', value: 'Internal' }
+  const PAT = 'pat@example.com'
+  it('AuthAs Internal is never proof on its own', () => {
+    expect(senderProof([INTERNAL], PAT, PAT)).toBeNull()
+    // the real mailbox's internal mail: dmarc none / fail under a trusted stamp
+    expect(senderProof([EOP('example.com', 'none', 'none'), INTERNAL], PAT, PAT)).toBeNull()
+    expect(senderProof([EOP('example.com', 'fail', 'none'), INTERNAL], PAT, PAT)).toBeNull()
+  })
   it("trusts Exchange Online's own (topmost, mx.microsoft.com) header with dmarc=pass for the From domain only", () => {
-    expect(senderProof([EOP('example.com'), ANON], 'pat@example.com')).toBe('dmarc')
-    expect(senderProof([EOP('example.com'), ANON], 'pat@evil.example')).toBeNull()
+    expect(senderProof([EOP('example.com'), ANON], PAT, PAT)).toBe('dmarc')
+    expect(senderProof([EOP('example.com'), INTERNAL], PAT, PAT)).toBe('dmarc')
+    expect(
+      senderProof([EOP('example.com'), ANON], 'pat@evil.example', 'pat@evil.example')
+    ).toBeNull()
     // The older id-less form is opt-in (exchange-online), and then only with Exchange's edge stamp.
     const idLess = {
       ...EOP('example.com'),
       value: EOP('example.com').value.replace('mx.microsoft.com 1; ', '')
     }
-    expect(senderProof([idLess, ANON], 'pat@example.com')).toBeNull()
-    expect(senderProof([idLess, ANON], 'pat@example.com', ['exchange-online'])).toBe('dmarc')
-    expect(senderProof([idLess], 'pat@example.com', ['exchange-online'])).toBeNull()
+    expect(senderProof([idLess, ANON], PAT, PAT)).toBeNull()
+    expect(senderProof([idLess, ANON], PAT, PAT, ['exchange-online'])).toBe('dmarc')
+    expect(senderProof([idLess], PAT, PAT, ['exchange-online'])).toBeNull()
+  })
+  it('compauth=fail beats a DMARC pass', () => {
+    expect(senderProof([EOP('example.com', 'pass', 'fail'), ANON], PAT, PAT)).toBeNull()
+    expect(senderProof([EOP('example.com', 'pass', 'softpass'), ANON], PAT, PAT)).toBe('dmarc')
+  })
+  it('Graph sender must be the From address (no send-on-behalf / delegate)', () => {
+    expect(senderProof([EOP('example.com'), ANON], PAT, 'assistant@example.com')).toBeNull()
+    expect(senderProof([EOP('example.com'), ANON], PAT, null)).toBeNull()
+    expect(senderProof([EOP('example.com'), ANON], PAT, undefined)).toBeNull()
+    expect(senderProof([EOP('example.com'), ANON], PAT, 'PAT@EXAMPLE.COM')).toBe('dmarc')
   })
   it('an attacker-added header BELOW Exchange’s own is never read', () => {
     expect(
@@ -249,6 +262,7 @@ describe('senderProof', () => {
             value: 'dmarc=pass header.from=example.com;compauth=pass'
           }
         ],
+        'ceo@example.com',
         'ceo@example.com'
       )
     ).toBeNull()
@@ -264,6 +278,7 @@ describe('senderProof', () => {
           EOP('example.com'),
           ANON
         ],
+        'ceo@example.com',
         'ceo@example.com'
       )
     ).toBeNull()
@@ -274,17 +289,12 @@ describe('senderProof', () => {
       value:
         'mx.corp.example; spf=pass smtp.mailfrom=example.com; dmarc=pass header.from=example.com'
     }
-    expect(senderProof([named], 'pat@example.com', ['mx.corp.example'])).toBe('dmarc')
-    expect(senderProof([named], 'pat@example.com')).toBeNull()
+    expect(senderProof([named], PAT, PAT, ['mx.corp.example'])).toBe('dmarc')
+    expect(senderProof([named], PAT, PAT)).toBeNull()
   })
-  it('a forged From: an anonymous sender, or a pass hidden below a failing stamp', () => {
-    expect(
-      senderProof(
-        [{ name: 'X-MS-Exchange-Organization-AuthAs', value: 'Anonymous' }],
-        'ceo@example.com'
-      )
-    ).toBeNull()
-    expect(senderProof([], 'pat@example.com')).toBeNull()
+  it('a forged From: an anonymous sender, or nothing at all', () => {
+    expect(senderProof([ANON], 'ceo@example.com', 'ceo@example.com')).toBeNull()
+    expect(senderProof([], PAT, PAT)).toBeNull()
   })
 })
 

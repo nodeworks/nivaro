@@ -21,10 +21,14 @@ export function judgeMailboxes(
   if (enabled.length === 0) return { status: 'pass', detail: 'No mailbox is connected.' }
   const blockers: string[] = []
   for (const c of enabled) {
-    if (c.failed_messages > 0)
+    if (c.failed_messages > 0) {
+      const by = Object.entries(c.failed_by ?? {})
+        .map(([ext, n]) => `${ext} ${n}`)
+        .join(', ')
       blockers.push(
-        `${c.mailbox_address}: ${c.failed_messages} message${c.failed_messages === 1 ? '' : 's'} could not be handed over to the extensions after every attempt`
+        `${c.mailbox_address}: ${c.failed_messages} message${c.failed_messages === 1 ? '' : 's'} could not be handed over to the extensions after every attempt${by ? ` (${by})` : ''}`
       )
+    }
     if (c.last_error) {
       blockers.push(`${c.mailbox_address}: ${c.last_error.slice(0, 300)}`)
       continue

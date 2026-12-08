@@ -483,25 +483,41 @@ describe('handler isolation', () => {
   it('a throwing listener never stops another listener or the next message', async () => {
     await addConnection()
     const got: string[] = []
+    let broken = 0
     registerMailboxListener('broken', () => {
+      broken++
       throw new Error('boom')
     })
-    registerMailboxListener('broken', async () => Promise.reject(new Error('async boom')))
+    registerMailboxListener('broken', async () => {
+      broken++
+      return Promise.reject(new Error('async boom'))
+    })
     registerMailboxListener('fine', (m) => {
       got.push(m.id)
     })
+    const base = `${GRAPH}/users/${encodeURIComponent(MB)}/messages/`
     const { fetchImpl } = fakeMicrosoft({
       'token:refresh_token': okToken(),
+      [`${base}m1`]: () => json(msg('m1')),
+      [`${base}m2`]: () => json(msg('m2')),
       [`${GRAPH}/users/`]: () =>
         delta([msg('m1'), msg('m2')], { delta: `${GRAPH}/users/x/delta?d=1` })
     })
     const r = await runMailboxReadPass(deps(fetchImpl))
     expect(got).toEqual(['m1', 'm2'])
-    expect(r.connections[0]).toMatchObject({ ok: true, delivered: 2, listenerFailures: 4 })
-    // Delivered once: a second pass from the same start does not hand them over again.
+    // Not delivered while a listener failed on it: both wait for another attempt.
+    expect(r.connections[0]).toMatchObject({
+      ok: true,
+      delivered: 0,
+      retrying: 2,
+      listenerFailures: 4
+    })
+    expect(broken).toBe(4)
+    // The retry hands them to the failed listeners only: 'fine' took them already.
     await db('nivaro_mailbox_connections').update({ delta_link: null })
     await runMailboxReadPass(deps(fetchImpl))
     expect(got).toEqual(['m1', 'm2'])
+    expect(broken).toBe(8)
   })
 
   it('a hanging listener is cut off after the time limit; the next one still runs', async () => {
@@ -514,7 +530,8 @@ describe('handler isolation', () => {
       timeoutMs: 20,
       log: () => undefined
     })
-    expect(out).toEqual({ listeners: 2, failed: 1 })
+    expect(out).toMatchObject({ listeners: 2, failed: 1 })
+    expect(Object.values(out.results ?? {}).sort()).toEqual(['done', 'failed'])
     expect(got).toEqual(['x'])
   })
 
@@ -610,7 +627,8 @@ describe('readiness mailbox-read', () => {
     enabled: true,
     auth_mode: 'connected' as const,
     has_sign_in: true,
-    failed_messages: 0
+    failed_messages: 0,
+    failed_by: {}
   }
   const now = new Date('2026-12-02T12:10:00Z')
   it('passes with nothing connected or the tables missing', () => {
@@ -708,30 +726,95 @@ describe('fix round 1', () => {
     expect(row.delivered_at).toBeNull()
     const { failedCounts } = await import('../../../services/mailboxes/store.js')
     const counts = await failedCounts(db)
-    expect([...counts.values()]).toEqual([1])
+    expect([...counts.values()]).toEqual([{ n: 1, by: { ext: 1 } }])
     // The delta query seeing it again does not hand it over either.
     await db('nivaro_mailbox_connections').update({ delta_link: null })
     await runMailboxReadPass(deps(fetchImpl))
     expect(tries).toBe(5)
   })
 
-  it('a listener that succeeds while another fails: delivered (no repeat for the one that took it)', async () => {
+  for (const [first, second] of [
+    ['core', 'efp'],
+    ['efp', 'core']
+  ] as const) {
+    it(`two listeners, ${first} done + ${second} failed: not delivered; the retry calls only ${second}`, async () => {
+      await addConnection()
+      const calls: string[] = []
+      let failing = true
+      registerMailboxListener(first, (m) => {
+        calls.push(`${first}:${m.id}`)
+      })
+      registerMailboxListener(second, (m) => {
+        calls.push(`${second}:${m.id}`)
+        if (failing) throw new Error('x')
+      })
+      const m1url = `${GRAPH}/users/${encodeURIComponent(MB)}/messages/m1`
+      const { fetchImpl } = fakeMicrosoft({
+        'token:refresh_token': okToken(),
+        [m1url]: () => json(msg('m1')),
+        [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+      })
+      const r1 = await runMailboxReadPass(deps(fetchImpl))
+      expect(r1.connections[0]).toMatchObject({ delivered: 0, retrying: 1 })
+      let row = await db('nivaro_mailbox_messages').first()
+      expect(row.delivered_at).toBeNull()
+      expect(JSON.parse(row.listener_state)).toEqual({
+        [`${first}#0`]: 'done',
+        [`${second}#0`]: 'failed'
+      })
+      // Still failing: only the failed listener is called again.
+      await runMailboxReadPass(deps(fetchImpl))
+      failing = false
+      const r3 = await runMailboxReadPass(deps(fetchImpl))
+      expect(r3.connections[0]).toMatchObject({ delivered: 1 })
+      expect(calls).toEqual([`${first}:m1`, `${second}:m1`, `${second}:m1`, `${second}:m1`])
+      row = await db('nivaro_mailbox_messages').first()
+      expect(row.delivered_at).not.toBeNull()
+      expect(JSON.parse(row.listener_state)).toEqual({
+        [`${first}#0`]: 'done',
+        [`${second}#0`]: 'done'
+      })
+    })
+  }
+
+  it("a listener answering 'skipped' (not its message) is never a failure, and is not asked again", async () => {
     await addConnection()
-    const got: string[] = []
-    registerMailboxListener('a', () => {
-      throw new Error('x')
+    const calls: string[] = []
+    let failing = true
+    registerMailboxListener('notmine', (m) => {
+      calls.push(`notmine:${m.id}`)
+      return 'skipped'
     })
-    registerMailboxListener('b', (m) => {
-      got.push(m.id)
+    registerMailboxListener('mine', (m) => {
+      calls.push(`mine:${m.id}`)
+      if (failing) throw new Error('x')
     })
+    const m1url = `${GRAPH}/users/${encodeURIComponent(MB)}/messages/m1`
+    const { fetchImpl } = fakeMicrosoft({
+      'token:refresh_token': okToken(),
+      [m1url]: () => json(msg('m1')),
+      [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
+    })
+    await runMailboxReadPass(deps(fetchImpl))
+    let row = await db('nivaro_mailbox_messages').first()
+    expect(JSON.parse(row.listener_state)).toEqual({ 'notmine#0': 'skipped', 'mine#0': 'failed' })
+    failing = false
+    await runMailboxReadPass(deps(fetchImpl))
+    expect(calls).toEqual(['notmine:m1', 'mine:m1', 'mine:m1'])
+    row = await db('nivaro_mailbox_messages').first()
+    expect(row.delivered_at).not.toBeNull()
+  })
+
+  it("every listener answering 'skipped': delivered (nobody owes anything), no retry", async () => {
+    await addConnection()
+    registerMailboxListener('a', () => 'skipped')
+    registerMailboxListener('b', async () => 'skipped' as const)
     const { fetchImpl } = fakeMicrosoft({
       'token:refresh_token': okToken(),
       [`${GRAPH}/users/`]: () => delta([msg('m1')], { delta: `${GRAPH}/users/x/delta?d=1` })
     })
-    await runMailboxReadPass(deps(fetchImpl))
-    await runMailboxReadPass(deps(fetchImpl))
-    expect(got).toEqual(['m1'])
-    expect((await db('nivaro_mailbox_messages').first()).delivered_at).not.toBeNull()
+    const r = await runMailboxReadPass(deps(fetchImpl))
+    expect(r.connections[0]).toMatchObject({ delivered: 1, retrying: 0, listenerFailures: 0 })
   })
 
   it('attachments stop at a total of 50 MB per message', async () => {
@@ -789,7 +872,8 @@ describe('fix round 1', () => {
       enabled: true,
       auth_mode: 'connected' as const,
       has_sign_in: true,
-      failed_messages: 2
+      failed_messages: 2,
+      failed_by: {}
     }
     const r = judgeMailboxes([c], { listeners: 1, now: new Date('2026-12-02T12:05:00Z') })
     expect(r.status).toBe('warn')

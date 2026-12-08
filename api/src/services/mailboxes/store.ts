@@ -41,8 +41,10 @@ export type PublicMailboxConnection = {
   auth_mode: MailboxAuthMode
   /** A delegated sign-in is stored (switching to 'connected' works without signing in again). */
   has_sign_in: boolean
-  /** Messages no listener took after every attempt (kept 180 days). */
+  /** Messages some listener still failed on after every attempt (kept 180 days). */
   failed_messages: number
+  /** The same, per extension that failed on them (`nivaro-core:inbound-mail` = inbound mail). */
+  failed_by: Record<string, number>
 }
 
 export function iso(v: unknown): string | null {
@@ -58,7 +60,7 @@ export function truthy(v: unknown): boolean {
 /** What a route may answer: never the token, never the delta link. */
 export function publicConnection(
   row: MailboxConnectionRow,
-  failed: Map<number, number> = new Map()
+  failed: Map<number, FailedCount> = new Map()
 ): PublicMailboxConnection {
   return {
     id: Number(row.id),
@@ -71,7 +73,8 @@ export function publicConnection(
     enabled: truthy(row.enabled),
     auth_mode: connectionMode(row),
     has_sign_in: Boolean(row.refresh_token),
-    failed_messages: failed.get(Number(row.id)) ?? 0
+    failed_messages: failed.get(Number(row.id))?.n ?? 0,
+    failed_by: failed.get(Number(row.id))?.by ?? {}
   }
 }
 
@@ -91,14 +94,46 @@ export async function listConnections(k: Knex): Promise<MailboxConnectionRow[]> 
   return (await k(CONNECTIONS).orderBy('id', 'asc').select('*')) as MailboxConnectionRow[]
 }
 
-/** Messages that ran out of delivery attempts, per connection id. */
-export async function failedCounts(k: Knex): Promise<Map<number, number>> {
+export type FailedCount = { n: number; by: Record<string, number> }
+
+/** Messages that ran out of delivery attempts, per connection id, with the extensions that
+ *  failed on them (from each row's listener_state; the newest 500 failed rows are read). */
+export async function failedCounts(k: Knex): Promise<Map<number, FailedCount>> {
   const rows = (await k(MESSAGES)
     .whereNotNull('failed_at')
     .groupBy('connection_id')
     .select('connection_id')
     .count({ n: '*' })) as Array<{ connection_id: number; n: number | string }>
-  return new Map(rows.map((r) => [Number(r.connection_id), Number(r.n)]))
+  const out = new Map<number, FailedCount>(
+    rows.map((r) => [Number(r.connection_id), { n: Number(r.n), by: {} }])
+  )
+  if (out.size === 0) return out
+  const states = (await k(MESSAGES)
+    .whereNotNull('failed_at')
+    .whereNotNull('listener_state')
+    .orderBy('id', 'desc')
+    .limit(500)
+    .select('connection_id', 'listener_state')
+    .catch(() => [])) as Array<{ connection_id: number; listener_state: unknown }>
+  for (const s of states) {
+    const entry = out.get(Number(s.connection_id))
+    if (!entry) continue
+    let state: Record<string, unknown> = {}
+    try {
+      state = JSON.parse(String(s.listener_state ?? '{}')) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    const seen = new Set<string>()
+    for (const [key, r] of Object.entries(state)) {
+      if (r !== 'failed') continue
+      const ext = key.includes('#') ? key.slice(0, key.lastIndexOf('#')) : key
+      if (seen.has(ext)) continue
+      seen.add(ext)
+      entry.by[ext] = (entry.by[ext] ?? 0) + 1
+    }
+  }
+  return out
 }
 
 export async function getConnection(k: Knex, id: number): Promise<MailboxConnectionRow | null> {

@@ -621,8 +621,16 @@ export interface ExtensionContext {
      *  connected; a message already handed over — same Graph id or internetMessageId — is never
      *  handed over again). Runs in the scheduled read (`mailbox-read`), in the app's context; a
      *  throw or a hang (2 minutes) is logged and never stops the read or another listener.
-     *  `attachments()` / `mime()` fetch through Graph when called — call them inside the handler. */
-    onMessage(fn: (message: MailboxMessage) => void | Promise<void>): void
+     *  `attachments()` / `mime()` fetch through Graph when called — call them inside the handler.
+     *
+     *  What the handler returns decides what happens next, PER LISTENER: returning normally =
+     *  took it and succeeded (never handed to this listener again); returning `'skipped'` = not
+     *  mine (also never handed to it again); throwing = failed — handed to THIS listener again on
+     *  a later run (up to 5 attempts), whatever the other listeners did. A message is done only
+     *  when no listener failed on it. */
+    onMessage(
+      fn: (message: MailboxMessage) => MailboxListenerResult | Promise<MailboxListenerResult>
+    ): void
     /** True when core inbound mail (migration 608) will post this message itself: a person's
      *  reply to one of this environment's core emails while inbound mail is on, live and posting
      *  replies on this mailbox. An extension that would also file it leaves it to core. Absent
@@ -1394,6 +1402,9 @@ export type RecordAspectName =
   | '$proposals'
   | '$attributes'
 
+/** What a mailbox listener answers: nothing (took it, succeeded) or `'skipped'` (not mine). */
+export type MailboxListenerResult = void | 'skipped'
+
 /** One address on a mailbox message. */
 export interface MailboxAddress {
   name: string | null
@@ -1419,6 +1430,9 @@ export interface MailboxMessage {
   mailbox: string
   subject: string
   from: MailboxAddress | null
+  /** Graph's `sender` (who actually sent it; differs from `from` for send-on-behalf / delegates).
+   *  A reply is believed only when it equals `from`. Absent on an API older than inbound mail. */
+  sender?: MailboxAddress | null
   to: MailboxAddress[]
   cc: MailboxAddress[]
   /** ISO timestamp. */

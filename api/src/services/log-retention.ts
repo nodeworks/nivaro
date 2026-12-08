@@ -169,8 +169,18 @@ export const LOG_KINDS: LogKind[] = [
   {
     key: 'mail_inbound',
     label: 'Inbound mail log',
-    what: 'Replies, bounce reports and automatic replies to the app’s emails: sender, subject, what was done (no bodies; a refused reply keeps a 500-character preview)',
+    what: 'Replies, bounce reports and automatic replies to the app’s emails: sender, subject, what was done (no bodies; a refused reply from a proven sender to a record email keeps a 500-character preview for 7 days; unmatched mail is kept 7 days)',
     table: 'nivaro_mail_inbound',
+    timeColumn: 'created_at',
+    keep: () => '30 days',
+    setting: 'Fixed',
+    purge: { kind: 'log_flush' }
+  },
+  {
+    key: 'mail_sends',
+    label: 'Sent-email records',
+    what: 'The Message-ID of each email the app sent, its recipients and what was heard back about it (delivered, delayed, bounced)',
+    table: 'nivaro_mail_sends',
     timeColumn: 'created_at',
     keep: () => '30 days',
     setting: 'Fixed',

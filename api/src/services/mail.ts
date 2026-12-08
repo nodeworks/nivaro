@@ -16,7 +16,7 @@ import {
   inkOn,
   isStockProjectName
 } from './hub/brand.js'
-import { messageIdFields, newMessageId } from './inbound-mail/message-id.js'
+import { newMessageId, recordSend } from './inbound-mail/message-id.js'
 import { useZonedDates } from './liquid-dates.js'
 import {
   applySenderName,
@@ -1000,8 +1000,6 @@ function logMail(
     resentBy?: string | null
     /** Migration 536: true = may be stamped for an automatic retry (see MailOptions.autoRetry). */
     autoRetry?: boolean
-    /** Migration 608: the Message-ID the send went out with (sent rows only). */
-    messageId?: string | null
   }
 ): Promise<number | null> {
   // #1140: every attempt is a call into the Traffic Map's email node.
@@ -1022,16 +1020,14 @@ function logMail(
       to: Array.isArray(to) ? to.join(', ') : String(to),
       resendOf: opts?.resendOf,
       autoRetry: opts?.autoRetry
-    }).catch(() => ({})),
-    messageIdFields(opts?.messageId).catch(() => ({}))
+    }).catch(() => ({}))
   ])
-    .then(([chain, resend, retry, mid]) =>
+    .then(([chain, resend, retry]) =>
       db('nivaro_mail_log')
         .insert({
           ...chain,
           ...resend,
           ...retry,
-          ...mid,
           to: addr,
           subject: String(subject ?? '').slice(0, 500),
           template: opts?.template ? String(opts.template).slice(0, 120) : null,
@@ -1237,8 +1233,17 @@ export async function sendMail(opts: MailOptions): Promise<MailResult> {
       body: logBody,
       collection: opts.collection,
       item: opts.item,
-      ms: Date.now() - sendStarted,
-      messageId
+      ms: Date.now() - sendStarted
+    })
+    // Migration 608: the send record a reply / bounce is matched by (never the mail log).
+    await recordSend({
+      messageId,
+      mailLogId: id,
+      recipients: routed.to,
+      intended: routed.redirected.length ? afterDigest : null,
+      collection: opts.collection,
+      item: opts.item,
+      template: opts.template
     })
     await copyDelivered(smtp, routed.to, message)
     return { status: 'sent', log_id: id, message_id: messageId }
@@ -1544,8 +1549,17 @@ export async function sendRawMail(opts: {
       collection: opts.collection,
       item: opts.item,
       ms: Date.now() - sendStarted,
-      ...resend,
-      messageId
+      ...resend
+    })
+    // Migration 608: the send record a reply / bounce is matched by (never the mail log).
+    await recordSend({
+      messageId,
+      mailLogId: id,
+      recipients: routed.to,
+      intended: routed.redirected.length ? [...afterDigest, ...ccActive] : null,
+      collection: opts.collection,
+      item: opts.item,
+      template: logTemplate
     })
     await copyDelivered(smtp, sendTo, message)
     return { status: 'sent', log_id: id, ...caught, message_id: messageId }

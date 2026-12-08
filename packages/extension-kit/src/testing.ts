@@ -21,6 +21,7 @@ import type {
   ExtensionMailSendOptions,
   ExtensionMailSendResult,
   ExtensionSettingValue,
+  MailboxListenerResult,
   MailboxMessage,
   PayloadTemplateDef
 } from './context.js'
@@ -482,7 +483,9 @@ export interface TestContext extends ExtensionContext {
     aiTools: Array<ExtensionToolDef & { replayable?: boolean }>
     chatMessageActions: ChatMessageActionDef[]
     /** ctx.mailboxes.onMessage listeners; call one with a test message to drive it. */
-    mailboxListeners: Array<(message: MailboxMessage) => void | Promise<void>>
+    mailboxListeners: Array<
+      (message: MailboxMessage) => MailboxListenerResult | Promise<MailboxListenerResult>
+    >
   }
   /** Run the registered hooks for a write, as the items service would. */
   runHooks(

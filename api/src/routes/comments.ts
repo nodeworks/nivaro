@@ -201,6 +201,22 @@ async function recordVisible(
 }
 
 /**
+ * The two record gates createCommentAs runs first, read-only: create permission on the
+ * collection and the record itself visible to the caller. 200 = may comment, 403 / 404 as the
+ * route answers. For callers that must know BEFORE writing (inbound-mail dry run).
+ */
+export async function commentGate(
+  caller: CommentCaller,
+  collection: string,
+  item: string
+): Promise<200 | 403 | 404> {
+  if (collection === 'nivaro_revisions') return 403
+  if (!caller.isAdmin && !(await can(caller.user, 'create', collection))) return 403
+  if (!(await recordVisible(caller, collection, item))) return 404
+  return 200
+}
+
+/**
  * Of the people a field comment mentions, those who may open the record and read the
  * field: the field-watch gate (subscribersWhoMayRead), judged as each recipient.
  * Lower-cased ids.

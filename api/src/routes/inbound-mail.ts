@@ -10,7 +10,12 @@ import {
   inboundMailState,
   saveInboundSettings
 } from '../services/inbound-mail/settings.js'
-import { INBOUND_TABLE, inboundTablesReady } from '../services/inbound-mail/store.js'
+import {
+  INBOUND_TABLE,
+  inboundTablesReady,
+  KEEP_PREVIEW_DAYS,
+  STALE_WORKING_MS
+} from '../services/inbound-mail/store.js'
 import { registerOpsSection } from '../services/ops-report/sections.js'
 
 /**
@@ -18,10 +23,14 @@ import { registerOpsSection } from '../services/ops-report/sections.js'
  *
  *   GET   /api/inbound-mail/summary?days=7     switch state + counts by kind and by action over
  *                                              the window + bounced-address counts
- *   GET   /api/inbound-mail/messages           newest first: ?kind=, ?action= (comma lists),
- *                                              ?q= (from / subject), ?before=<id>, ?limit= (≤200).
- *                                              No bodies: a refused reply carries a ≤500-character
- *                                              preview so admins can see what was refused
+ *   GET   /api/inbound-mail/messages           newest first: ?days= (1–30, the summary's window),
+ *                                              ?kind=, ?action= (comma lists), ?q= (from /
+ *                                              subject), ?before=<id>, ?limit= (≤200). No bodies,
+ *                                              no previews: `has_preview` says one can be read; a
+ *                                              row still 'working' after 30 min = `unfinished`
+ *   GET   /api/inbound-mail/messages/:id/preview   what a refused reply said (≤ 500 characters;
+ *                                              proven sender, record email, ≤ 7 days old) — every
+ *                                              read logged (activity inbound-mail-preview-read)
  *   GET   /api/inbound-mail/addresses          bounced / suppressed addresses (not cleared)
  *   POST  /api/inbound-mail/addresses/clear    { address } — mark it ok again (lifts a suppression
  *                                              inbound mail made)
@@ -191,7 +200,14 @@ export async function inboundMailRoutes(app: FastifyInstance): Promise<void> {
   })
 
   app.get<{
-    Querystring: { kind?: string; action?: string; q?: string; before?: string; limit?: string }
+    Querystring: {
+      days?: string
+      kind?: string
+      action?: string
+      q?: string
+      before?: string
+      limit?: string
+    }
   }>('/messages', async (req, reply) => {
     if (unavailable(reply)) return
     if (!(await inboundTablesReady(db))) return { data: [], next: null }
@@ -199,6 +215,11 @@ export async function inboundMailRoutes(app: FastifyInstance): Promise<void> {
     const q = db(INBOUND_TABLE)
       .orderBy('id', 'desc')
       .limit(limit + 1)
+    // The list follows the summary's day window (design review 2).
+    if (req.query.days != null && req.query.days !== '') {
+      const days = Math.min(Math.max(Number(req.query.days) || 7, 1), 30)
+      q.where('created_at', '>=', new Date(Date.now() - days * 86_400_000))
+    }
     const kinds = list(req.query.kind, KINDS)
     if (kinds.length) q.whereIn('kind', kinds)
     const actions = list(req.query.action)
@@ -230,14 +251,60 @@ export async function inboundMailRoutes(app: FastifyInstance): Promise<void> {
       )
     )
     const page = rows.slice(0, limit)
+    const now = Date.now()
+    const previewSince = now - KEEP_PREVIEW_DAYS * 86_400_000
+    const at = (v: unknown) => (v == null ? Number.NaN : new Date(v as string | Date).getTime())
     return {
-      data: page.map((r) => ({
+      data: page.map(({ preview, ...r }) => ({
         ...r,
-        // The preview is kept only for a refused human reply.
-        preview: r.action === 'refused' || r.action === 'would_refuse' ? (r.preview ?? null) : null
+        // A row an earlier try left 'working' for long: it could not finish (the reader gave up
+        // or is still retrying) — shown as such, never as in progress forever.
+        action:
+          r.action === 'working' && now - at(r.created_at) > STALE_WORKING_MS
+            ? 'unfinished'
+            : r.action,
+        // The preview itself only through the logged route below (security review M3).
+        has_preview:
+          !!preview &&
+          (r.action === 'refused' || r.action === 'would_refuse') &&
+          at(r.created_at) >= previewSince
       })),
       next: rows.length > limit ? Number(page[page.length - 1]?.id) : null
     }
+  })
+
+  app.get<{ Params: { id: string } }>('/messages/:id/preview', async (req, reply) => {
+    if (unavailable(reply)) return
+    const id = Number(req.params.id)
+    if (!Number.isInteger(id) || id <= 0 || !(await inboundTablesReady(db)))
+      return reply.code(404).send({ error: 'Not found', code: 'NOT_FOUND' })
+    const row = (await db(INBOUND_TABLE)
+      .where({ id })
+      .first('id', 'action', 'preview', 'created_at', 'from_address')) as
+      | Record<string, unknown>
+      | undefined
+    const fresh =
+      row &&
+      new Date(row.created_at as string | Date).getTime() >=
+        Date.now() - KEEP_PREVIEW_DAYS * 86_400_000
+    if (
+      !row ||
+      !row.preview ||
+      !fresh ||
+      !(row.action === 'refused' || row.action === 'would_refuse')
+    )
+      return reply
+        .code(404)
+        .send({ error: 'There is no preview for this message', code: 'NO_PREVIEW' })
+    await logActivity({
+      action: 'inbound-mail-preview-read',
+      user: req.user!.id,
+      collection: INBOUND_TABLE,
+      item: String(row.id),
+      comment: 'Read what a refused email reply said (inbound mail)',
+      req
+    }).catch(() => null)
+    return { data: { id: Number(row.id), preview: String(row.preview) } }
   })
 
   app.get<{ Querystring: { status?: string } }>('/addresses', async (req, reply) => {
