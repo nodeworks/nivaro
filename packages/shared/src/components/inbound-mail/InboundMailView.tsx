@@ -104,7 +104,7 @@ function Section({
 }) {
   return (
     <section
-      className='rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'
+      className='min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'
       {...rest}
     >
       <div className='flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-border'>
@@ -562,7 +562,7 @@ export function InboundMailView({ linkTo, onOpenMailLog, className }: InboundMai
                   />
                 )}
                 <div
-                  className='grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 sm:grid-cols-4 lg:grid-cols-7 dark:border-border dark:bg-border'
+                  className='grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 max-sm:[&>*:last-child:nth-child(odd)]:col-span-2 sm:grid-cols-4 sm:max-lg:[&>*:last-child:nth-child(7)]:col-span-2 lg:grid-cols-7 dark:border-border dark:bg-border'
                   data-inbound-stats=''
                 >
                   <Stat
@@ -695,7 +695,16 @@ export function InboundMailView({ linkTo, onOpenMailLog, className }: InboundMai
                 />
               ) : (
                 <>
-                  <table className='hidden w-full text-[12px] md:table'>
+                  {/* Fixed layout: the columns share the card's width, long cells truncate or
+                      wrap inside their own column instead of pushing past the card. */}
+                  <table className='hidden w-full table-fixed text-[12px] md:table'>
+                    <colgroup>
+                      <col className='w-[136px]' />
+                      <col className='w-[19%]' />
+                      <col />
+                      <col className='w-[92px]' />
+                      <col className='w-[30%]' />
+                    </colgroup>
                     <thead>
                       <tr className='border-b border-slate-100 text-left text-[11px] font-medium text-slate-500 dark:border-border dark:text-muted-foreground'>
                         <th className='px-4 py-2 font-medium'>Received</th>
@@ -708,19 +717,19 @@ export function InboundMailView({ linkTo, onOpenMailLog, className }: InboundMai
                     <tbody className='divide-y divide-slate-100 dark:divide-border'>
                       {rows.map((m) => (
                         <tr key={m.id} className='align-top' data-inbound-row={m.id}>
-                          <td className='whitespace-nowrap px-4 py-2 text-slate-500 dark:text-muted-foreground'>
+                          <td className='px-4 py-2 tabular-nums text-slate-500 dark:text-muted-foreground'>
                             {m.received_at ? formatDateTime(m.received_at) : '—'}
                           </td>
-                          <td className='max-w-[200px] truncate px-3 py-2 font-medium text-slate-700 dark:text-foreground'>
+                          <td className='truncate px-3 py-2 font-medium text-slate-700 dark:text-foreground'>
                             {m.from_address ?? '—'}
                           </td>
-                          <td className='max-w-[280px] truncate px-3 py-2 text-slate-600 dark:text-muted-foreground'>
+                          <td className='truncate px-3 py-2 text-slate-600 dark:text-muted-foreground'>
                             {m.subject || '(no subject)'}
                           </td>
-                          <td className='whitespace-nowrap px-3 py-2 text-slate-600 dark:text-muted-foreground'>
+                          <td className='px-3 py-2 text-slate-600 dark:text-muted-foreground'>
                             {KIND_LABEL[m.kind] ?? m.kind}
                           </td>
-                          <td className='max-w-[360px] px-3 py-2 pr-4'>
+                          <td className='min-w-0 break-words px-3 py-2 pr-4'>
                             <MessageTarget m={m} linkTo={linkTo} onOpenMailLog={onOpenMailLog} />
                           </td>
                         </tr>
