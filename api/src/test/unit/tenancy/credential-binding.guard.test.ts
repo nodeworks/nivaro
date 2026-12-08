@@ -262,7 +262,7 @@ const SECRET_SITES: Record<string, Entry & { reads: number }> = {
   'services/huddle-outside.ts': {
     reads: 1,
     ...P(
-      'outsideRoomTag: an HMAC label (never a credential, never sent) in the LiveKit room names of outside huddles, so two environments sharing one vendor media server close only their own rooms; the tenant is in the room-name digest, and outside rooms are refused on a multi-tenant deployment'
+      'outsideRoomTag: an HMAC label (never a credential, never sent) in the LiveKit room names of outside huddles, so two environments sharing one vendor media server close only their own rooms; the tenant is in the room-name digest and, on a multi-tenant deployment, in the tag itself (one app closes only its own rooms)'
     )
   },
   'routes/partner-auth.ts': {

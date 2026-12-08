@@ -3,7 +3,9 @@ import { config } from '../config.js'
 import { OUTSIDE_ROOM_RE } from './chat-outside.js'
 import { type HuddleSettings, outsideSfuServer, sfuConfigured } from './huddle-settings.js'
 import type { SfuServer } from './huddle-sfu.js'
+import { isMultiTenant } from './deployment-mode.js'
 import { instanceKey } from './instance-key.js'
+import { currentTenantKey } from './tenant-rooms.js'
 
 /**
  * Huddles in outside rooms (vendor chat part 2, Task 4). A room shared with an outside
@@ -17,11 +19,15 @@ import { instanceKey } from './instance-key.js'
  * This instance's tag in the LiveKit room names of outside huddles (huddle-sfu.ts
  * outsideSfuRoomName): a keyed hash of the deployment's own SESSION_SECRET and instance key, so
  * two environments sharing one vendor media server never name — or close — each other's rooms,
- * and the tag says nothing about either.
+ * and the tag says nothing about either. On a multi-tenant deployment (a Hub shared deployment
+ * serves many apps from one process; cloud) the app's tenant key is folded in too (review M-2):
+ * one app clearing or changing its outside server closes only its own calls. Self-hosted tags
+ * are unchanged.
  */
 export function outsideRoomTag(): string {
+  const app = isMultiTenant() ? `\u0000${currentTenantKey()}` : ''
   return createHmac('sha256', String(config.SESSION_SECRET ?? ''))
-    .update(`outside-sfu\u0000${instanceKey()}`)
+    .update(`outside-sfu\u0000${instanceKey()}${app}`)
     .digest('hex')
     .slice(0, 10)
 }

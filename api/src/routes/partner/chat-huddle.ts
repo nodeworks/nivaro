@@ -129,7 +129,8 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
           return live ? live.to(r) : { emit: () => true }
         }
       } as unknown as Pick<Server, 'to'>
-      // Partner hosts never run on a multi-tenant deployment: the tenant is this process's own.
+      // The tenant is read per request (partner hosts also run on a Hub shared deployment, where
+      // one process serves many apps): every key and room below carries the caller's app.
       const scope: HuddleScope = {
         scopedRoom: async (r) => tenantScopedRoom(r),
         scopedRoomNow: (r) => tenantScopedRoom(r),
