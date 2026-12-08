@@ -378,9 +378,9 @@ function SentBackLine({ data }: { data: ResubmissionDiffData }) {
 }
 
 /**
- * Top of the record: one quiet card while the record is back after a send back. It opens
- * folded to its summary when nothing needs reading ("Nothing changed"), open otherwise; the
- * header folds it either way.
+ * Top of the record: one quiet card while the record is back after a send back. It always
+ * opens folded to its one-line summary (title + "3 fields · 2 lines" counts) so it takes little
+ * room; the header opens the full list (efp-front-end #1395).
  */
 export function ResubmissionStrip({
   collection,
@@ -392,7 +392,7 @@ export function ResubmissionStrip({
   const { data } = useResubmissionDiff(collection, itemId)
   const [open, setOpen] = useState<boolean | null>(null)
   if (!data) return null
-  const expanded = open ?? data.total > 0
+  const expanded = open ?? false
   return (
     <section
       className='nvr-expand-in rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'
