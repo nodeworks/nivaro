@@ -41,7 +41,7 @@ const msg = (id: number, over: Record<string, unknown>) => ({
   target: 'workflows:2201',
   result_ref: null,
   refusal: null,
-  preview: null,
+  has_preview: false,
   created_at: '2026-12-08T15:00:01.000Z',
   ...over
 })
@@ -50,7 +50,8 @@ const messages = [
   msg(2, {
     from_address: 'someone@outside.example',
     action: 'would_refuse',
-    refusal: 'The sender was not a recipient of that email'
+    refusal: 'The sender was not a recipient of that email',
+    has_preview: true
   }),
   msg(3, {
     from_address: 'mailer-daemon@outside.example',
@@ -88,6 +89,8 @@ describe('InboundMailView', () => {
         if (cmd._path === '/inbound-mail/messages') return { data: messages, next: null }
         if (cmd._path === '/inbound-mail/addresses') return { data: addresses }
         if (cmd._path === '/inbound-mail/addresses/clear') return { data: { cleared: true } }
+        if (cmd._path === '/inbound-mail/messages/2/preview')
+          return { data: { id: 2, preview: 'Please send it to my colleague' } }
         throw new Error(`unexpected ${cmd._path}`)
       })
     }
@@ -120,10 +123,39 @@ describe('InboundMailView', () => {
     expect(text).not.toContain('would_comment')
     expect(text).not.toContain('would_report_unverified')
 
-    const clear = [...host.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === 'Clear'
+    // The list follows the period: the messages call carries the same window as the figures.
+    const list = calls.find((c) => c._path === '/inbound-mail/messages') as unknown as {
+      _query?: Record<string, unknown>
+      _params?: Record<string, unknown>
+    }
+    expect(JSON.stringify(list)).toContain('"days":7')
+    // A refused reply's words are never in the list; read on demand only.
+    expect(text).not.toContain('Please send it to my colleague')
+    const show = host.querySelector('[data-inbound-preview-open="2"]') as HTMLButtonElement
+    expect(show).toBeTruthy()
+    await act(async () => show.click())
+    await tick()
+    expect(host.textContent).toContain('Please send it to my colleague')
+    // Tiles set the list filter.
+    const refusedTile = host.querySelector('[data-inbound-tile="refused"]') as HTMLButtonElement
+    await act(async () => refusedTile.click())
+    await tick()
+    expect(refusedTile.getAttribute('aria-pressed')).toBe('true')
+    expect(
+      host.querySelector('[data-inbound-filter="refused"]')?.getAttribute('aria-selected')
+    ).toBe('true')
+    // Settings start folded away.
+    expect(host.querySelector('[data-inbound-setting="mode"]')).toBeNull()
+    await act(async () =>
+      (host.querySelector('[data-inbound-settings-toggle]') as HTMLButtonElement).click()
     )
-    expect(clear).toBeTruthy()
+    expect(host.querySelector('[data-inbound-setting="mode"]')).not.toBeNull()
+
+    // Clear takes two presses and names the address.
+    const clear = host.querySelector('[data-inbound-address-clear]')?.closest('button')
+    expect(clear?.getAttribute('aria-label')).toContain('old.contractor@example.com')
+    await act(async () => clear?.click())
+    expect(calls.some((c) => c._path === '/inbound-mail/addresses/clear')).toBe(false)
     await act(async () => clear?.click())
     await tick()
     const sent = calls.find((c) => c._path === '/inbound-mail/addresses/clear')

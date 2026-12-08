@@ -118,6 +118,29 @@ export function formatDateTime(date: string | Date | number | null | undefined) 
   }).format(d)
 }
 
+/**
+ * A compact date-time for a dense list column ("Dec 8, 11:30 AM"; the year only when it is not
+ * this year), in the same zone as formatDateTime. Pair it with formatDateTime as the tooltip.
+ */
+export function formatDateTimeShort(
+  date: string | Date | number | null | undefined,
+  now: Date = new Date()
+) {
+  if (date === null || date === undefined || date === '') return ''
+  const d = date instanceof Date ? date : new Date(date)
+  if (Number.isNaN(d.getTime())) return String(date)
+  const zone = displayTimezone ? { timeZone: displayTimezone } : {}
+  const year = (x: Date) => new Intl.DateTimeFormat('en-US', { ...zone, year: 'numeric' }).format(x)
+  return new Intl.DateTimeFormat('en-US', {
+    ...zone,
+    month: 'short',
+    day: 'numeric',
+    ...(year(d) === year(now) ? {} : { year: 'numeric' }),
+    hour: 'numeric',
+    minute: '2-digit'
+  }).format(d)
+}
+
 // Display preference setters (#229/#230/#411) — hosts hydrate from the
 // user's preferences at startup; formatters below honor them.
 let _timeDisplay: 'relative' | 'exact' = 'relative'

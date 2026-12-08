@@ -1,28 +1,34 @@
 import { cn, formatDateTime } from '../../lib/utils'
+import { TONE } from './inbound-types'
 
 /**
- * Inbound mail (migration 608): what the mailbox heard back about one send — shown beside its
- * status on a mail-log row. Nothing heard = nothing shown (delivered as far as anyone knows).
+ * Inbound mail (migration 608): what the mailbox heard back about one send. On a mail-log row it
+ * QUALIFIES "Sent": shown instead of the Sent chip (never a green Sent beside a rose Bounced).
+ * Nothing heard = nothing shown (delivered as far as anyone knows).
  */
 const LABEL: Record<string, string> = {
   bounced: 'Bounced',
   delayed: 'Delayed',
   auto_reply: 'Auto-reply',
-  unverified: 'Unverified report'
+  unverified: 'Unverified'
 }
-const TONE: Record<string, string> = {
-  bounced: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400',
-  delayed: 'bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-400',
-  auto_reply: 'bg-slate-100 text-slate-600 dark:bg-muted dark:text-slate-300',
-  unverified:
-    'border border-dashed border-amber-300 text-amber-800 dark:border-amber-500/40 dark:text-amber-400'
+const TONE_OF: Record<string, string> = {
+  bounced: TONE.bad,
+  delayed: TONE.warn,
+  auto_reply: TONE.quiet,
+  unverified: TONE.warn
 }
 const HINT: Record<string, string> = {
-  bounced: 'A delivery report said this email was not delivered',
-  delayed: 'A delivery report said delivery is still being tried',
-  auto_reply: 'An automatic reply (out of office) came back: it was delivered',
+  bounced: 'Sent, then a delivery report said it was not delivered',
+  delayed: 'Sent; a delivery report said delivery is still being tried',
+  auto_reply: 'Sent, and an automatic reply (out of office) came back: it was delivered',
   unverified:
-    'A delivery report came back that could not be proven to come from a mail server. It is not counted against any address.'
+    'Sent; a delivery report came back that could not be proven to come from a mail server. It is not counted against any address.'
+}
+
+/** Is there a delivery chip for this status? (A mail-log row shows it INSTEAD of "Sent".) */
+export function hasDeliveryStatus(status: string | null | undefined): boolean {
+  return !!status && !!LABEL[status]
 }
 
 export function DeliveryStatusChip({
@@ -45,8 +51,8 @@ export function DeliveryStatusChip({
       data-mail-delivery={status}
       data-tip={tip}
       className={cn(
-        'inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
-        TONE[status],
+        'inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold',
+        TONE_OF[status],
         className
       )}
     >

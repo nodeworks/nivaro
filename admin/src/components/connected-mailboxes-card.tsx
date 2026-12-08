@@ -31,6 +31,8 @@ type Connection = {
   auth_mode: Mode
   has_sign_in: boolean
   failed_messages: number
+  /** The same failures per extension (`nivaro-core:inbound-mail` = inbound mail). */
+  failed_by?: Record<string, number>
 }
 
 type Status = {
@@ -41,6 +43,10 @@ type Status = {
   app_allowlist: string[]
   /** Does the app token carry application Mail.Read? null = not asked (app mode off here). */
   app_mail_read: { state: 'granted' | 'missing' | 'unknown'; detail: string | null } | null
+  /** One mailbox NOT on the allowlist probed with the app's token: tenant_wide = it read. */
+  app_reach?: { state: 'tenant_wide' | 'limited' | 'unknown'; detail: string | null } | null
+  /** App mode reads with its own registration (MAILBOX_APP_CLIENT_ID), the recommended setup. */
+  app_separate_registration?: boolean
   connections: Connection[]
 }
 
@@ -339,6 +345,18 @@ function MailboxRow({
             <p className='text-[11.5px] text-rose-700 dark:text-rose-300' data-mailbox-failed>
               {c.failed_messages} message{c.failed_messages === 1 ? '' : 's'} could not be handed
               over after 5 attempts — they are still in the mailbox.
+              {Object.keys(c.failed_by ?? {}).length > 0 && (
+                <>
+                  {' '}
+                  Failed in:{' '}
+                  {Object.entries(c.failed_by ?? {})
+                    .map(
+                      ([ext, n]) => `${ext.startsWith('nivaro-core') ? 'inbound mail' : ext} (${n})`
+                    )
+                    .join(', ')}
+                  .
+                </>
+              )}
             </p>
           )}
         </div>
@@ -570,6 +588,28 @@ export function ConnectedMailboxesCard() {
           {pill.text}
         </span>
       </div>
+
+      {s.app_reach?.state === 'tenant_wide' && (
+        <div
+          role='alert'
+          className='flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100'
+          data-mailbox-tenant-wide
+        >
+          <ShieldAlert className='mt-0.5 h-3.5 w-3.5 shrink-0' aria-hidden />
+          <span className='min-w-0 flex-1 break-words'>
+            <span className='font-medium'>
+              This app can read every mailbox in the organisation.
+            </span>{' '}
+            Ask your Exchange admins to limit it to the listed mailboxes.
+            {!s.app_separate_registration && (
+              <span className='mt-0.5 block text-[11.5px] text-amber-800 dark:text-amber-200'>
+                Recommended: a separate app registration that holds only Mail.Read
+                (MAILBOX_APP_CLIENT_ID and MAILBOX_APP_CLIENT_SECRET on the server).
+              </span>
+            )}
+          </span>
+        </div>
+      )}
 
       {!s.configured && (
         <p className='text-[11.5px] text-amber-800 dark:text-amber-200'>

@@ -375,7 +375,10 @@ export type {
   ImportRunStatus,
   ImportStats
 } from './components/imports/types'
-export { DeliveryStatusChip } from './components/inbound-mail/DeliveryStatusChip'
+export {
+  DeliveryStatusChip,
+  hasDeliveryStatus
+} from './components/inbound-mail/DeliveryStatusChip'
 export {
   InboundMailView,
   type InboundMailViewProps

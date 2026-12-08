@@ -34,7 +34,8 @@ export interface InboundMessage {
   target: string | null
   result_ref: string | null
   refusal: string | null
-  preview: string | null
+  /** A refused reply's words can be read (GET /messages/:id/preview, logged); never inline. */
+  has_preview: boolean
   created_at: string
 }
 
@@ -61,6 +62,7 @@ export const KIND_LABEL: Record<string, string> = {
 
 export const ACTION_LABEL: Record<string, string> = {
   working: 'Working',
+  unfinished: 'Not finished — tried again',
   none: 'Not acted on',
   comment: 'Posted as a comment',
   chat: 'Posted in chat',
@@ -82,34 +84,64 @@ export const ACTION_LABEL: Record<string, string> = {
   would_report_unverified: 'Unverified report, would not count'
 }
 
-const POSITIVE = 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400'
-const WARN = 'bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-400'
-const BAD = 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400'
-const QUIET = 'bg-slate-100 text-slate-600 dark:bg-muted dark:text-slate-300'
-const DRY =
-  'border border-dashed border-slate-300 text-slate-600 dark:border-slate-600 dark:text-slate-300'
+/**
+ * One tone per state (design review 2026-12-08): success emerald, bounce rose, delay / refused /
+ * unverified amber, automatic reply and "nothing done" neutral. A dry-run chip keeps its state's
+ * tone, dashed (it is what WOULD happen).
+ */
+export const TONE = {
+  good: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400',
+  warn: 'bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-400',
+  bad: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400',
+  quiet: 'bg-slate-100 text-slate-600 dark:bg-muted dark:text-slate-300'
+} as const
+const DRY = {
+  good: 'border border-dashed border-emerald-400/70 text-emerald-700 dark:border-emerald-500/50 dark:text-emerald-400',
+  warn: 'border border-dashed border-amber-400/80 text-amber-800 dark:border-amber-500/50 dark:text-amber-400',
+  bad: 'border border-dashed border-rose-400/70 text-rose-700 dark:border-rose-500/50 dark:text-rose-400',
+  quiet:
+    'border border-dashed border-slate-300 text-slate-600 dark:border-slate-600 dark:text-slate-300'
+} as const
+/** Reason text beside a chip, same tone as the chip. */
+export const TONE_TEXT = {
+  good: 'text-emerald-700 dark:text-emerald-400',
+  warn: 'text-amber-800 dark:text-amber-400',
+  bad: 'text-rose-700 dark:text-rose-400',
+  quiet: 'text-slate-600 dark:text-muted-foreground'
+} as const
+export type Tone = keyof typeof TONE
 
-export const ACTION_TONE: Record<string, string> = {
-  comment: POSITIVE,
-  chat: POSITIVE,
-  partner: POSITIVE,
-  bounce: BAD,
-  delay: WARN,
-  auto_reply: QUIET,
-  refused: WARN,
-  none: QUIET,
-  extension: QUIET,
-  skipped: QUIET,
-  would_comment: DRY,
-  would_chat: DRY,
-  would_partner: DRY,
-  would_bounce: DRY,
-  would_delay: DRY,
-  would_auto_reply: DRY,
-  would_refuse: DRY,
-  report_unverified: WARN,
-  would_report_unverified: DRY
+export const ACTION_TONE_KEY: Record<string, Tone> = {
+  comment: 'good',
+  chat: 'good',
+  partner: 'good',
+  bounce: 'bad',
+  delay: 'warn',
+  auto_reply: 'quiet',
+  refused: 'warn',
+  report_unverified: 'warn',
+  unfinished: 'warn',
+  working: 'quiet',
+  none: 'quiet',
+  extension: 'quiet',
+  skipped: 'quiet',
+  would_comment: 'good',
+  would_chat: 'good',
+  would_partner: 'good',
+  would_bounce: 'bad',
+  would_delay: 'warn',
+  would_auto_reply: 'quiet',
+  would_refuse: 'warn',
+  would_report_unverified: 'warn'
 }
+
+export function actionTone(action: string): Tone {
+  return ACTION_TONE_KEY[action] ?? 'quiet'
+}
+
+export const ACTION_TONE: Record<string, string> = Object.fromEntries(
+  Object.entries(ACTION_TONE_KEY).map(([a, t]) => [a, a.startsWith('would_') ? DRY[t] : TONE[t]])
+)
 
 export type MessageFilter = 'all' | 'replies' | 'refused' | 'bounces' | 'delays' | 'auto'
 
