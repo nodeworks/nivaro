@@ -81,13 +81,15 @@ export async function sfuServerFor(
 /** How often the old outside server's rooms are closed again after a change. */
 export const OUTSIDE_CLOSE_EVERY_MS = 30_000
 /**
- * How long a replaced outside server is treated as live for closing: a stale replica's settings
- * copy (HUDDLE_SETTINGS_CACHE_MS) can mint a token for it until the last moment, and that token
- * can still open a connection for its whole life (OUTSIDE_SFU_TOKEN_TTL_S); plus a margin.
+ * How long a replaced outside server is treated as live for closing (review N-2): a stale
+ * replica's settings copy (30 s, HUDDLE_SETTINGS_CACHE_MS) can mint a token for it until the
+ * last moment, and anyone connected to it at the change holds a token LiveKit itself refreshed,
+ * good for up to 10 minutes (LIVEKIT_REFRESHED_TOKEN_TTL_S; longer than our own 120 s token) —
+ * with it they could reconnect to the old server; plus a margin. 30 s + 600 s + 60 s.
+ * Spelled out so this module loads without reading other modules' values
+ * (huddle-outside-close.test.ts checks the sum).
  */
-export const OUTSIDE_RETIRE_WINDOW_MS = 180_000
-// (30 s settings copy + 120 s token + 30 s margin; spelled out so this module loads without
-// reading other modules' values — huddle-outside-close.test.ts checks the sum.)
+export const OUTSIDE_RETIRE_WINDOW_MS = 690_000
 
 /**
  * The outside media server was cleared or changed (`before` → `next`): fail closed against
@@ -96,7 +98,7 @@ export const OUTSIDE_RETIRE_WINDOW_MS = 180_000
  *  - every other replica is told at once (`announce`, huddle-settings-bus.ts) and drops its
  *    cached settings, so it stops minting for the old server now, not when its copy expires;
  *  - this instance's rooms on the old server are closed now and again every
- *    OUTSIDE_CLOSE_EVERY_MS until OUTSIDE_RETIRE_WINDOW_MS has passed (cache TTL + token TTL +
+ *    OUTSIDE_CLOSE_EVERY_MS until OUTSIDE_RETIRE_WINDOW_MS has passed (cache TTL + refreshed token +
  *    margin), bounded — a token minted by a stale replica just before it heard the change can
  *    still connect late; a switch back to the old server stops the closes;
  *  - the old server is retired in this process for the window: the reconcile sweep closes our

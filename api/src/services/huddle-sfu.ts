@@ -22,6 +22,9 @@ export const SFU_TOKEN_TTL_S = 300
  *  connected LiveKit refreshes it itself, so removal is the roster's job (review I-1,
  *  huddle-outside-reconcile.ts), never the token's expiry. */
 export const OUTSIDE_SFU_TOKEN_TTL_S = 120
+/** How long a token LiveKit itself refreshes for a connected participant stays good
+ *  (livekit-server tokenDefaultTTL, 10 minutes; it never shortens a longer original). */
+export const LIVEKIT_REFRESHED_TOKEN_TTL_S = 600
 
 /**
  * Which way media travels once `count` people are in the huddle. A huddle that

@@ -27,7 +27,7 @@ const {
   outsideSfuServer,
   retiredOutsideServers
 } = await import('./huddle-settings.js')
-const { OUTSIDE_SFU_TOKEN_TTL_S } = await import('./huddle-sfu.js')
+const { LIVEKIT_REFRESHED_TOKEN_TTL_S, OUTSIDE_SFU_TOKEN_TTL_S } = await import('./huddle-sfu.js')
 
 const old = normalizeHuddleSettings({
   outside_livekit_url: 'wss://old.example',
@@ -56,6 +56,10 @@ describe('closeOldOutsideCalls', () => {
   it('the window covers a stale copy plus a full token life plus a margin', () => {
     expect(OUTSIDE_RETIRE_WINDOW_MS).toBeGreaterThanOrEqual(
       HUDDLE_SETTINGS_CACHE_MS + OUTSIDE_SFU_TOKEN_TTL_S * 1000 + 30_000
+    )
+    // Review N-2: also a token LiveKit refreshed for someone connected at the change.
+    expect(OUTSIDE_RETIRE_WINDOW_MS).toBeGreaterThanOrEqual(
+      HUDDLE_SETTINGS_CACHE_MS + LIVEKIT_REFRESHED_TOKEN_TTL_S * 1000 + 30_000
     )
     expect(OUTSIDE_CLOSE_EVERY_MS).toBeLessThanOrEqual(30_000)
   })
