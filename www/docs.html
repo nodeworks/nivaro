@@ -1913,7 +1913,7 @@ const stream = nivaro.partner.events((e) =&gt; {
               <tr><td>Other partner people</td><td>—</td><td>Nothing: NOT_ALLOWED.</td></tr></tr></tbody>
           </table></div>
           <div class="doc-note">A crash group can span organisations, so its title (the first reporter’s text) shows to an organisation only when one of its own people raised it under that organisation; otherwise "Something went wrong on this screen."</div>
-          <div class="doc-note">Last active counts only what the person did under this organisation in the last 90 days (partner activity, sign-ins included). Their heartbeat is one row per person, so its active time counts only when it is newer than their first row here: someone who moved from another organisation shows "Not yet" until they act in this one.</div>
+          <div class="doc-note">Last active is the newest thing the person did under this organisation in the last 90 days (partner activity, sign-ins included). Their online heartbeat never counts: it is one row per person and follows them between organisations, so someone who moved here shows "Not yet" (or their last action here) until they act in this one.</div>
           <h2 class="doc-h2" id="partner-insights-retention">Retention</h2>
           <p class="doc-p">Partner rows live in the same stores as staff telemetry and follow their retention settings (RUM, page views, issue occurrences, session recordings). Partner presence is a current-state row per person, not a history.</p>
           <h2 class="doc-h2" id="partner-insights-budget">The telemetry budget</h2>

@@ -172,25 +172,18 @@ async function orgRow(orgId: string): Promise<{ workspace: string; item: string 
   return { workspace: String(row.workspace_id), item: String(row.linked_item) }
 }
 
-const latest = (a: string | null | undefined, b: string | null | undefined): string | null => {
-  const ta = a ? timeOf(a) : Number.NaN
-  const tb = b ? timeOf(b) : Number.NaN
-  if (Number.isNaN(ta)) return Number.isNaN(tb) ? null : (b as string)
-  return Number.isNaN(tb) || ta >= tb ? (a as string) : (b as string)
-}
-
 /** How far back a member's "last active" looks in the organisation's partner activity. */
 const LAST_ACTIVE_LOOKBACK_DAYS = 90
 
 /**
- * Each member's first and newest partner activity written under THIS organisation within the last
- * LAST_ACTIVE_LOOKBACK_DAYS (sign-ins are partner activity too). Rows are stamped with their
- * organisation when written, so another organisation's rows never count. Keys upper case; ISO
- * strings. One grouped read over the (org_id, created_at) index, bounded by the look-back.
+ * Each member's "last active" in this organisation: their newest partner activity written under
+ * THIS organisation within the last LAST_ACTIVE_LOOKBACK_DAYS (sign-ins are partner activity too).
+ * Rows are stamped with their organisation when written, so another organisation's rows never
+ * count. The heartbeat is never used: it is one row per person with no organisation and follows
+ * them between organisations. Keys upper case; ISO strings. One grouped read over the
+ * (org_id, created_at) index, bounded by the look-back.
  */
-async function orgActivitySpan(
-  orgId: string
-): Promise<Map<string, { first: string; last: string }>> {
+async function lastActiveHere(orgId: string): Promise<Map<string, string>> {
   const since = new Date(Date.now() - LAST_ACTIVE_LOOKBACK_DAYS * 86_400_000)
   const people = db('nivaro_partner_members').where('org_id', orgId).select('user_id')
   const rows = (await db('nivaro_partner_activity')
@@ -198,34 +191,13 @@ async function orgActivitySpan(
     .where('created_at', '>=', since)
     .whereIn('user_id', people)
     .groupBy('user_id')
-    .select(
-      'user_id',
-      db.raw('MIN(created_at) as first_at'),
-      db.raw('MAX(created_at) as last_at')
-    )) as Array<Record<string, unknown>>
-  const out = new Map<string, { first: string; last: string }>()
+    .select('user_id', db.raw('MAX(created_at) as last_at'))) as Array<Record<string, unknown>>
+  const out = new Map<string, string>()
   for (const r of rows) {
-    const first = iso(r.first_at)
     const last = iso(r.last_at)
-    if (first && last) out.set(up(r.user_id), { first, last })
+    if (last) out.set(up(r.user_id), last)
   }
   return out
-}
-
-/**
- * A member's "last active" in this organisation. The heartbeat is one row per person with no
- * organisation and outlives a move between organisations, so its active time counts only when it
- * is not older than the person's first row in this organisation (a heartbeat needs a sign-in, and
- * sign-ins are stamped). Otherwise: the newest row here. Never the heartbeat's last seen.
- */
-function lastActiveHere(
-  heartbeat: string | null | undefined,
-  span: { first: string; last: string } | undefined
-): string | null {
-  if (!span) return null
-  const hb = heartbeat ? timeOf(heartbeat) : Number.NaN
-  const trusted = !Number.isNaN(hb) && hb >= timeOf(span.first) ? heartbeat : null
-  return latest(trusted, span.last)
 }
 
 /** The organisation's Team insights over the last `days`; `emails` (administrators only) adds
@@ -258,7 +230,7 @@ export async function orgInsights(
     members.map((m) => [up(m.user_id), nameOf(m.first_name, m.last_name, m.email)])
   )
 
-  const activitySpan = await orgActivitySpan(orgId)
+  const lastActive = await lastActiveHere(orgId)
 
   const tagged = async (table: string) => hasColumn(table, 'partner_org_id')
   const [viewsTagged, rumTagged, crashTagged] = await Promise.all([
@@ -407,7 +379,7 @@ export async function orgInsights(
         status: String(m.status ?? ''),
         is_org_admin: truthy(m.is_org_admin),
         presence: p?.state ?? 'offline',
-        last_active: lastActiveHere(p?.last_active, activitySpan.get(id)),
+        last_active: lastActive.get(id) ?? null,
         sessions: u?.sessions ?? 0,
         page_views: u?.views ?? 0,
         ...(opts.emails ? { email: m.email == null ? null : String(m.email) } : {})

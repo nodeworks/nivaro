@@ -95,7 +95,7 @@ export const partnerInsightsGuide: DocSection = {
     },
     {
       type: 'note',
-      text: 'Last active counts only what the person did under this organisation in the last 90 days (partner activity, sign-ins included). Their heartbeat is one row per person, so its active time counts only when it is newer than their first row here: someone who moved from another organisation shows "Not yet" until they act in this one.'
+      text: 'Last active is the newest thing the person did under this organisation in the last 90 days (partner activity, sign-ins included). Their online heartbeat never counts: it is one row per person and follows them between organisations, so someone who moved here shows "Not yet" (or their last action here) until they act in this one.'
     },
     { type: 'h2', id: 'partner-insights-retention', text: 'Retention' },
     {
