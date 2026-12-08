@@ -47,14 +47,14 @@ afterEach(() => {
   host.remove()
 })
 
-async function render() {
+async function render(props: { own?: boolean } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
     root.render(
       createElement(
         QueryClientProvider,
         { client: qc },
-        createElement(PartnerVisibilityCard, { userId: 'u-1' })
+        createElement(PartnerVisibilityCard, { userId: 'u-1', ...props })
       )
     )
   })
@@ -85,6 +85,19 @@ describe('PartnerVisibilityCard', () => {
     })
     expect(net.puts).toEqual([{ visible_to_partners: true }])
     expect(host.textContent).toContain('Shown to vendors')
+  })
+
+  it('says plainly who still sees a hidden person: own profile and another person', async () => {
+    net.get = { visible_to_partners: false, eligible: true, label: 'Visible to vendors' }
+    await render({ own: true })
+    expect(host.textContent).toContain(
+      'Hidden from vendors, apart from organisations you work with directly.'
+    )
+    await render()
+    expect(host.textContent).toContain(
+      'Hidden from vendors, apart from organisations this person works with directly.'
+    )
+    expect(host.textContent).not.toContain('still shown to them')
   })
 
   it('a refusal goes through toastError', async () => {

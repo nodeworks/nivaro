@@ -22,7 +22,14 @@ interface PartnerVisibility {
 export const partnerVisibilityKey = (userId: string) =>
   ['nvr-partner-visibility', String(userId).toLowerCase()] as const
 
-export function PartnerVisibilityCard({ userId }: { userId: string }) {
+export function PartnerVisibilityCard({
+  userId,
+  own = false
+}: {
+  userId: string
+  /** The person's own profile: the copy says "you". */
+  own?: boolean
+}) {
   const client = useNivaroClient()
   const qc = useQueryClient()
   const path = `/users/${encodeURIComponent(userId)}/partner-visibility`
@@ -63,7 +70,7 @@ export function PartnerVisibilityCard({ userId }: { userId: string }) {
           <p className='max-w-prose text-[12px] leading-relaxed text-slate-600 dark:text-slate-300'>
             {on
               ? `Shown to ${many}: online status, direct messages and every team room.`
-              : `Hidden from ${many}. Staff working with them are still shown to them.`}
+              : `Hidden from ${many}, apart from organisations ${own ? 'you work' : 'this person works'} with directly.`}
           </p>
           <Toggle
             on={on}

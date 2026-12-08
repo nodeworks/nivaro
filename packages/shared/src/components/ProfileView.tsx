@@ -1789,8 +1789,6 @@ function OwnProfile({
           ) : (
             <ScopeDefaultsCard />
           )}
-          {/* Partner chat: an admin's own "Visible to <partners>" switch. */}
-          {ownAuth.isAdmin && me?.id ? <PartnerVisibilityCard userId={String(me.id)} /> : null}
           <RemindersCard />
           {/* Renders nothing for someone with no direct reports. */}
           <TeamLoadCard userId='me' />
@@ -1803,6 +1801,8 @@ function OwnProfile({
           <MySecurityCard />
           <SignedInDevices />
           <SecurityCard />
+          {/* Partner chat: an admin's own "Visible to <partners>" switch, beside who-can-see-what. */}
+          {ownAuth.isAdmin && me?.id ? <PartnerVisibilityCard userId={String(me.id)} own /> : null}
           <MyPermissionsCard />
           {/* Read-only: what this person may do beyond their role, and why. */}
           <PersonPermissions
