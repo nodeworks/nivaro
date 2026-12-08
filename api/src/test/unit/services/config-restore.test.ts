@@ -1,6 +1,11 @@
 import type { Knex } from 'knex'
 import { describe, expect, it } from 'vitest'
-import { hashRow, redactRow, type SnapshotRow } from '../../../services/config-inventory.js'
+import {
+  hashRow,
+  keptRowValue,
+  redactRow,
+  type SnapshotRow
+} from '../../../services/config-inventory.js'
 import {
   applyTablePlans,
   type ColumnInfo,
@@ -584,27 +589,27 @@ describe('applyTablePlans — nivaro_settings_overrides keeps the live mailbox l
       cols({ id: { type: 'int', identity: true }, instance_key: {}, data: {} })
     ]
   ])
-  const liveRaw = {
-    id: 3,
-    instance_key: 'production',
-    data: JSON.stringify({
-      smtp_host: 'live.example',
-      mailboxes: { app_allowlist: ['live@example.com'] }
-    })
+  const tc = tableCols.get('nivaro_settings_overrides') as TableColumns
+  const withList = JSON.stringify({
+    smtp_host: 'live.example',
+    mailboxes: { app_allowlist: ['live@example.com'] }
+  })
+  const plainOnly = JSON.stringify({ smtp_host: 'live.example' })
+  const withRelay = JSON.stringify({
+    smtp_host: 'live.example',
+    mobile_push: { relay_key: 'K', relay_url: 'https://relay.example', content: 'full' }
+  })
+  const raw = (data: string) => ({ id: 3, instance_key: 'production', data })
+  const redacted = (data: string): Record<string, SnapshotRow> => {
+    const d = redactRow('nivaro_settings_overrides', raw(data))
+    return { '3': { hash: hashRow(d), data: d } }
   }
-  const snapRaw = {
-    id: 3,
-    instance_key: 'production',
-    data: JSON.stringify({
-      smtp_host: 'old.example',
-      mailboxes: { app_allowlist: ['old@example.com'] }
-    })
+  const keptLiveOf = (data: string) => {
+    const v = keptRowValue('nivaro_settings_overrides', 'data', data)
+    return new Map(v ? [['3', { data: v }]] : [])
   }
-  const redacted = (raw: Record<string, unknown>): Record<string, SnapshotRow> => {
-    const data = redactRow('nivaro_settings_overrides', raw)
-    return { '3': { hash: hashRow(data), data } }
-  }
-  function fakeTrx(writes: Array<{ sql: string; b: unknown[] }>) {
+  // A fake transaction that behaves like the real table: `data` is NOT NULL (migration 269).
+  function fakeTrx(liveData: string, writes: Array<{ sql: string; b: unknown[] }>) {
     const trx = (() => {
       throw new Error('raw only')
     }) as unknown as Parameters<typeof applyTablePlans>[0]
@@ -613,67 +618,122 @@ describe('applyTablePlans — nivaro_settings_overrides keeps the live mailbox l
       b: unknown[] = []
     ) => {
       if (/XACT_STATE/.test(sql)) return [{ s: 1 }]
+      if (/UPDATE \[nivaro_settings_overrides\] SET \[data\] = \?/.test(sql) && b[0] == null)
+        throw new Error("Cannot insert the value NULL into column 'data'")
       writes.push({ sql, b })
       if (/SELECT \[data\] FROM \[nivaro_settings_overrides\] WITH \(UPDLOCK/.test(sql))
-        return [{ data: liveRaw.data }]
+        return [{ data: liveData }]
       return /UPDATE/.test(sql) ? [{ n: 1 }] : []
     }
     return trx
   }
+  const written = (writes: Array<{ sql: string; b: unknown[] }>) =>
+    writes.find((w) => /UPDATE \[nivaro_settings_overrides\]/.test(w.sql))
 
   it('a restore point holding a different list leaves the live list unchanged', async () => {
-    const target = { nivaro_settings_overrides: redacted(snapRaw) }
-    const live = { nivaro_settings_overrides: redacted(liveRaw) }
+    const snap = JSON.stringify({
+      smtp_host: 'old.example',
+      mailboxes: { app_allowlist: ['old@example.com'] }
+    })
+    const target = { nivaro_settings_overrides: redacted(snap) }
+    const live = { nivaro_settings_overrides: redacted(withList) }
     expect(JSON.stringify(target)).not.toContain('old@example.com')
     const plan = planTable(
       'nivaro_settings_overrides',
       target.nivaro_settings_overrides,
       live.nivaro_settings_overrides,
-      tableCols.get('nivaro_settings_overrides') as TableColumns,
-      { deletes: true }
+      tc,
+      { deletes: true, keptLive: keptLiveOf(withList) }
     )
     expect(plan.ops).toEqual([expect.objectContaining({ op: 'update', fields: ['data'] })])
     const writes: Array<{ sql: string; b: unknown[] }> = []
-    await applyTablePlans(fakeTrx(writes), [plan], target, live, tableCols, [])
-    const upd = writes.find((w) => /UPDATE \[nivaro_settings_overrides\]/.test(w.sql))
-    expect(JSON.parse(String(upd?.b[0]))).toEqual({
+    await applyTablePlans(fakeTrx(withList, writes), [plan], target, live, tableCols, [])
+    expect(JSON.parse(String(written(writes)?.b[0]))).toEqual({
       smtp_host: 'old.example',
       mailboxes: { app_allowlist: ['live@example.com'] }
     })
   })
 
-  it('a row the restore point does not have is not deleted: only its kept parts stay', async () => {
-    const live = { nivaro_settings_overrides: redacted(liveRaw) }
-    const plan = planTable(
-      'nivaro_settings_overrides',
+  it('a row the restore point lacks holding only plain settings is deleted (never set to NULL)', async () => {
+    const live = { nivaro_settings_overrides: redacted(plainOnly) }
+    const plan = planTable('nivaro_settings_overrides', {}, live.nivaro_settings_overrides, tc, {
+      deletes: true,
+      keptLive: keptLiveOf(plainOnly)
+    })
+    expect(plan.ops).toEqual([expect.objectContaining({ op: 'delete', key: '3' })])
+    const writes: Array<{ sql: string; b: unknown[] }> = []
+    const [counts] = await applyTablePlans(
+      fakeTrx(plainOnly, writes),
+      [plan],
       {},
-      live.nivaro_settings_overrides,
-      tableCols.get('nivaro_settings_overrides') as TableColumns,
-      { deletes: true }
+      live,
+      tableCols,
+      []
     )
+    expect(counts).toMatchObject({ deleted: 1, updated: 0 })
+    expect(writes.some((w) => /DELETE FROM \[nivaro_settings_overrides\]/.test(w.sql))).toBe(true)
+  })
+
+  it('unknown kept parts at plan time: decided under lock — plain-only rows are deleted', async () => {
+    const live = { nivaro_settings_overrides: redacted(plainOnly) }
+    const plan = planTable('nivaro_settings_overrides', {}, live.nivaro_settings_overrides, tc, {
+      deletes: true
+    })
+    expect(plan.ops).toEqual([
+      expect.objectContaining({ op: 'update', reason: 'keep_instance_parts' })
+    ])
+    const writes: Array<{ sql: string; b: unknown[] }> = []
+    const [counts] = await applyTablePlans(
+      fakeTrx(plainOnly, writes),
+      [plan],
+      {},
+      live,
+      tableCols,
+      []
+    )
+    expect(counts).toMatchObject({ deleted: 1, updated: 0 })
+    expect(written(writes)).toBeUndefined()
+  })
+
+  it('a row the restore point lacks holding the list keeps only the list; a repeat plans nothing', async () => {
+    const live = { nivaro_settings_overrides: redacted(withList) }
+    const plan = planTable('nivaro_settings_overrides', {}, live.nivaro_settings_overrides, tc, {
+      deletes: true,
+      keptLive: keptLiveOf(withList)
+    })
     expect(plan.deletes).toBe(0)
+    expect(plan.ops).toEqual([
+      expect.objectContaining({ op: 'update', fields: ['data'], reason: 'keep_instance_parts' })
+    ])
+    const writes: Array<{ sql: string; b: unknown[] }> = []
+    await applyTablePlans(fakeTrx(withList, writes), [plan], {}, live, tableCols, [])
+    expect(writes.some((w) => /DELETE/.test(w.sql))).toBe(false)
+    const after = String(written(writes)?.b[0])
+    expect(JSON.parse(after)).toEqual({ mailboxes: { app_allowlist: ['live@example.com'] } })
+    const again = planTable('nivaro_settings_overrides', {}, redacted(after), tc, {
+      deletes: true,
+      keptLive: keptLiveOf(after)
+    })
+    expect(again.ops).toEqual([])
+  })
+
+  it('a row holding the push relay (key + url) keeps it; a repeat plans nothing', async () => {
+    const live = { nivaro_settings_overrides: redacted(withRelay) }
+    const plan = planTable('nivaro_settings_overrides', {}, live.nivaro_settings_overrides, tc, {
+      deletes: true,
+      keptLive: keptLiveOf(withRelay)
+    })
     expect(plan.ops).toEqual([expect.objectContaining({ op: 'update', fields: ['data'] })])
     const writes: Array<{ sql: string; b: unknown[] }> = []
-    await applyTablePlans(fakeTrx(writes), [plan], {}, live, tableCols, [])
-    expect(writes.some((w) => /DELETE/.test(w.sql))).toBe(false)
-    const upd = writes.find((w) => /UPDATE \[nivaro_settings_overrides\]/.test(w.sql))
-    expect(JSON.parse(String(upd?.b[0]))).toEqual({
-      mailboxes: { app_allowlist: ['live@example.com'] }
+    await applyTablePlans(fakeTrx(withRelay, writes), [plan], {}, live, tableCols, [])
+    const after = String(written(writes)?.b[0])
+    expect(JSON.parse(after)).toEqual({
+      mobile_push: { relay_key: 'K', relay_url: 'https://relay.example' }
     })
-    // Once down to its kept parts, the row plans nothing on the next restore.
-    const after = {
-      '3': {
-        hash: 'x',
-        data: redactRow('nivaro_settings_overrides', { ...liveRaw, data: String(upd?.b[0]) })
-      }
-    }
-    const again = planTable(
-      'nivaro_settings_overrides',
-      {},
-      after,
-      tableCols.get('nivaro_settings_overrides') as TableColumns,
-      { deletes: true }
-    )
+    const again = planTable('nivaro_settings_overrides', {}, redacted(after), tc, {
+      deletes: true,
+      keptLive: keptLiveOf(after)
+    })
     expect(again.ops).toEqual([])
   })
 })

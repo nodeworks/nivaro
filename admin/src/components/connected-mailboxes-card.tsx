@@ -1,9 +1,9 @@
-import { toastError } from '@nivaro/shared'
+import { ConfirmButton, toastError } from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Inbox, Loader2, Lock, ShieldAlert, X } from 'lucide-react'
+import { CheckCircle2, Inbox, Loader2, Lock, ShieldAlert, Undo2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -234,16 +234,26 @@ function CheckResult({ check }: { check: Check }) {
   )
 }
 
-/** "Reading 2 mailboxes: 1 with the app's permission, 1 as a signed-in account." */
-function modesInUse(connections: Connection[]): string | null {
+/**
+ * "Reading 2 mailboxes: 1 with the app's permission, 1 as a signed-in account." An app-mode
+ * mailbox that is not on the list is not read, so it is counted apart: "1 waiting to be listed".
+ */
+function modesInUse(
+  connections: Connection[],
+  appAllowed: (mailbox: string) => boolean = () => true
+): string | null {
   const on = connections.filter((c) => c.enabled)
-  if (on.length === 0) return null
-  const app = on.filter((c) => c.auth_mode === 'app').length
-  const signedIn = on.length - app
+  const waiting = on.filter((c) => c.auth_mode === 'app' && !appAllowed(c.mailbox_address)).length
+  const read = on.filter((c) => !(c.auth_mode === 'app' && !appAllowed(c.mailbox_address)))
+  const wait = waiting > 0 ? `${waiting} waiting to be listed` : ''
+  if (read.length === 0) return wait ? `Reading no mailbox; ${wait}.` : null
+  const app = read.filter((c) => c.auth_mode === 'app').length
+  const signedIn = read.length - app
   const n = (k: number) => `${k} mailbox${k === 1 ? '' : 'es'}`
-  if (app === 0) return `Reading ${n(signedIn)} as a signed-in account.`
-  if (signedIn === 0) return `Reading ${n(app)} with the app’s own permission.`
-  return `Reading ${n(on.length)}: ${app} with the app’s own permission, ${signedIn} as a signed-in account.`
+  const tail = wait ? `; ${wait}` : ''
+  if (app === 0) return `Reading ${n(signedIn)} as a signed-in account${tail}.`
+  if (signedIn === 0) return `Reading ${n(app)} with the app’s own permission${tail}.`
+  return `Reading ${n(read.length)}: ${app} with the app’s own permission, ${signedIn} as a signed-in account${tail}.`
 }
 
 function AppPermissionLine({
@@ -408,8 +418,7 @@ function MailboxRow({
         >
           <ShieldAlert className='mt-px h-3.5 w-3.5 shrink-0' aria-hidden />
           <span className='min-w-0 break-words'>
-            Not read: {notListedReason}{' '}
-            <span className='text-amber-800 dark:text-amber-200/80'>{notListedFix}</span>
+            Not read: {notListedReason} <span>{notListedFix}</span>
           </span>
         </div>
       )}
@@ -509,26 +518,58 @@ function entryProblem(raw: string, list: string[]): string | null {
   return null
 }
 
+/** Same mailboxes, whatever the order (a remove + re-add is no change). */
 const sameList = (a: string[], b: string[]) =>
-  a.length === b.length && a.every((x, i) => x === b[i])
+  a.length === b.length && a.every((x) => b.includes(x))
 
-function AddressChip({ address, onRemove }: { address: string; onRemove?: () => void }) {
+function AddressChip({
+  address,
+  onRemove,
+  onUndo
+}: {
+  address: string
+  onRemove?: () => void
+  /** Set = removed in the unsaved change: shown struck through with Undo. */
+  onUndo?: () => void
+}) {
+  const removed = !!onUndo
+  const iconBtn =
+    'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 sm:h-6 sm:w-6 dark:hover:bg-muted dark:hover:text-foreground'
   return (
     <li
-      className='inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 py-0.5 pl-2 text-[12px] text-slate-700 dark:border-border dark:bg-muted/60 dark:text-foreground'
-      style={{ paddingRight: onRemove ? 2 : 8 }}
+      className={cn(
+        'inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-md border py-0.5 pl-2 text-[12px]',
+        removed
+          ? 'border-dashed border-slate-300 bg-transparent text-slate-500 dark:border-border dark:text-muted-foreground'
+          : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-border dark:bg-muted/60 dark:text-foreground'
+      )}
+      style={{ paddingRight: onRemove || onUndo ? 2 : 8 }}
       data-allowlist-entry={address}
+      data-allowlist-removed={removed ? '' : undefined}
     >
-      <span className='min-w-0 truncate'>{address}</span>
-      {onRemove && (
+      <span className={cn('min-w-0 truncate', removed && 'line-through')}>{address}</span>
+      {removed && <span className='sr-only'>(removed, not saved yet)</span>}
+      {onUndo ? (
         <button
           type='button'
-          onClick={onRemove}
-          aria-label={`Remove ${address}`}
-          className='inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 dark:hover:bg-muted dark:hover:text-foreground'
+          onClick={onUndo}
+          aria-label={`Undo removing ${address}`}
+          data-tip='Undo'
+          className={iconBtn}
         >
-          <X className='h-3 w-3' aria-hidden />
+          <Undo2 className='h-3 w-3' aria-hidden />
         </button>
+      ) : (
+        onRemove && (
+          <button
+            type='button'
+            onClick={onRemove}
+            aria-label={`Remove ${address}`}
+            className={iconBtn}
+          >
+            <X className='h-3 w-3' aria-hidden />
+          </button>
+        )
       )}
     </li>
   )
@@ -597,6 +638,8 @@ function AppAllowlistEditor({
   }
   const added = list.filter((a) => !state.stored.includes(a))
   const removed = state.stored.filter((a) => !list.includes(a))
+  // Saved entries in their saved order (removed ones struck through, with Undo), then new ones.
+  const shown = [...state.stored, ...added]
   const stops = connections
     .filter(
       (c) => c.enabled && c.auth_mode === 'app' && removed.includes(c.mailbox_address.toLowerCase())
@@ -656,12 +699,17 @@ function AppAllowlistEditor({
         )
       )}
 
-      {(state.locked ? state.list : list).length > 0 ? (
+      {(state.locked ? state.list : shown).length > 0 ? (
         <ul className='flex flex-wrap gap-1.5' aria-label='Listed mailboxes'>
-          {(state.locked ? state.list : list).map((a) => (
+          {(state.locked ? state.list : shown).map((a) => (
             <AddressChip
               key={a}
               address={a}
+              onUndo={
+                !state.locked && removed.includes(a) && !save.isPending
+                  ? () => setDraft([...list, a])
+                  : undefined
+              }
               onRemove={
                 state.locked || save.isPending
                   ? undefined
@@ -722,7 +770,7 @@ function AppAllowlistEditor({
               Add to list
             </Button>
           </div>
-          {problem && (
+          {problem ? (
             <p
               id='mailbox-allowlist-problem'
               role='alert'
@@ -730,15 +778,36 @@ function AppAllowlistEditor({
             >
               {problem}
             </p>
+          ) : (
+            list.length >= 20 && (
+              <p
+                className='text-[11.5px] text-slate-500 dark:text-muted-foreground'
+                data-allowlist-full
+              >
+                At most 20 mailboxes may be listed. Remove one to add another.
+              </p>
+            )
           )}
         </div>
       )}
 
       {dirty && (
         <div
-          className='space-y-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-border dark:bg-white/[0.03]'
+          className='space-y-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-border dark:bg-muted/40'
           data-allowlist-pending
         >
+          {stops.length > 0 && (
+            <p
+              className='flex items-start gap-2 rounded-md bg-amber-50 px-2.5 py-2 text-[11.5px] text-amber-900 dark:bg-amber-400/10 dark:text-amber-100'
+              data-allowlist-stops
+            >
+              <ShieldAlert className='mt-px h-3.5 w-3.5 shrink-0' aria-hidden />
+              <span className='min-w-0 break-words'>
+                {stops.join(', ')} {stops.length === 1 ? 'is' : 'are'} read with the app’s
+                permission now and will stop being read once the list is saved.
+              </span>
+            </p>
+          )}
           <ul className='space-y-0.5 text-[11.5px] text-slate-700 dark:text-foreground'>
             {added.length > 0 && (
               <li>
@@ -751,25 +820,39 @@ function AppAllowlistEditor({
                 <span className='font-medium'>Removes</span> {removed.join(', ')}.
               </li>
             )}
-            {stops.length > 0 && (
-              <li className='text-amber-800 dark:text-amber-200' data-allowlist-stops>
-                {stops.join(', ')} {stops.length === 1 ? 'is' : 'are'} read with the app’s
-                permission now and will stop being read.
-              </li>
-            )}
           </ul>
           <div className='flex flex-wrap gap-2'>
-            <Button
-              type='button'
-              size='sm'
-              className='h-7 bg-nvr-cyan text-[12px] text-white hover:bg-nvr-cyan/90'
-              onClick={() => save.mutate(list)}
-              disabled={save.isPending}
-              data-allowlist-save
-            >
-              {save.isPending && <Loader2 className='mr-1 h-3 w-3 animate-spin' aria-hidden />}
-              Save list
-            </Button>
+            {stops.length > 0 ? (
+              <ConfirmButton
+                onConfirm={() => save.mutate(list)}
+                disabled={save.isPending}
+                className={cn(
+                  buttonVariants({ size: 'sm' }),
+                  'h-auto min-h-7 whitespace-normal border border-amber-300 bg-amber-50 py-1 text-left text-[12px] text-amber-900 shadow-none hover:bg-amber-100 dark:border-amber-400/40 dark:bg-amber-400/10 dark:text-amber-100 dark:hover:bg-amber-400/20'
+                )}
+                armedClassName='border-rose-600 bg-rose-600 text-white hover:bg-rose-700 dark:border-rose-500 dark:bg-rose-600 dark:text-white dark:hover:bg-rose-700'
+                confirmLabel={`Click again to stop reading ${stops.length === 1 ? 'it' : 'them'}`}
+              >
+                <span data-allowlist-save='stops'>
+                  {save.isPending && (
+                    <Loader2 className='mr-1 inline h-3 w-3 animate-spin' aria-hidden />
+                  )}
+                  Save and stop reading {stops.length} mailbox{stops.length === 1 ? '' : 'es'}
+                </span>
+              </ConfirmButton>
+            ) : (
+              <Button
+                type='button'
+                size='sm'
+                className='h-7 bg-nvr-cyan text-[12px] text-white hover:bg-nvr-cyan/90'
+                onClick={() => save.mutate(list)}
+                disabled={save.isPending}
+                data-allowlist-save
+              >
+                {save.isPending && <Loader2 className='mr-1 h-3 w-3 animate-spin' aria-hidden />}
+                Save list
+              </Button>
+            )}
             <Button
               type='button'
               size='sm'
@@ -884,7 +967,7 @@ export function ConnectedMailboxesCard() {
   )
   const appReady = allowlist.length > 0 && s.app_mail_read?.state === 'granted'
   const mode: Mode = picked ?? (appReady ? 'app' : 'connected')
-  const inUse = modesInUse(s.connections)
+  const inUse = modesInUse(s.connections, appAllowedFor)
   const pill = !s.configured
     ? { text: 'No app registration', tone: 'warn' as const }
     : broken
@@ -1037,7 +1120,7 @@ export function ConnectedMailboxesCard() {
                 {allowState?.unavailable
                   ? allowState.unavailable
                   : allowState?.env_no_valid
-                    ? `${allowState.env_name} is set but names no valid mailbox, so app permission is off — fix the server setting.`
+                    ? 'App permission is off — see the list above.'
                     : allowlist.length === 0
                       ? 'No mailbox is listed for the app’s permission yet: list it above first.'
                       : allowState?.locked

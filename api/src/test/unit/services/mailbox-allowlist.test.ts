@@ -31,7 +31,7 @@ beforeAll(async () => {
   })
   await db.schema.createTable('nivaro_settings_overrides', (t) => {
     t.increments('id')
-    t.string('instance_key', 100)
+    t.string('instance_key', 100).unique()
     t.text('data')
     t.timestamp('updated_at')
   })
@@ -242,5 +242,54 @@ describe('save', () => {
     )
     expect(await code(saveAppAllowlist(db, ['*@example.com']))).toBe('ALLOWLIST_INVALID')
     expect((await rowData()).mailboxes.app_allowlist).toEqual(['a@example.com'])
+  })
+})
+
+describe('a save is a compare-and-set on the row it read', () => {
+  // A knex whose SECOND read of the row (the save's own read, after the state check) lets
+  // `meanwhile` write before the save goes on.
+  const racing = (meanwhile: () => Promise<unknown>) => {
+    let reads = 0
+    return ((t: string) => {
+      const q = db(t)
+      const first = q.first.bind(q)
+      ;(q as unknown as { first: (...a: unknown[]) => Promise<unknown> }).first = async (
+        ...a: unknown[]
+      ) => {
+        const r = await (first as (...x: unknown[]) => Promise<unknown>)(...a)
+        if (++reads === 2) await meanwhile()
+        return r
+      }
+      return q
+    }) as unknown as Knex
+  }
+
+  it('another write of the row between read and save → ALLOWLIST_STALE, nothing lost', async () => {
+    await saveAppAllowlist(db, ['a@example.com'])
+    const other = JSON.stringify({
+      inbound_mail: { enabled: true },
+      mailboxes: { app_allowlist: ['a@example.com'] }
+    })
+    const err = await saveAppAllowlist(
+      racing(() => db('nivaro_settings_overrides').update({ data: other })),
+      ['b@example.com']
+    ).catch((e) => e as AllowlistError)
+    expect((err as AllowlistError).code).toBe('ALLOWLIST_STALE')
+    expect(await rowData()).toEqual(JSON.parse(other))
+  })
+
+  it('two first saves racing: the second gets ALLOWLIST_STALE, never a 500', async () => {
+    const err = await saveAppAllowlist(
+      racing(() =>
+        db('nivaro_settings_overrides').insert({
+          instance_key: instanceKey(),
+          data: JSON.stringify({ mailboxes: { app_allowlist: ['first@example.com'] } })
+        })
+      ),
+      ['second@example.com']
+    ).catch((e) => e as AllowlistError)
+    expect((err as AllowlistError).code).toBe('ALLOWLIST_STALE')
+    expect((err as AllowlistError).statusCode).toBe(409)
+    expect((await rowData()).mailboxes.app_allowlist).toEqual(['first@example.com'])
   })
 })

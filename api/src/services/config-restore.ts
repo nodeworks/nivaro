@@ -63,10 +63,10 @@ import {
   buildConfigSnapshot,
   type ConfigSnapshot,
   classifyTables,
-  hasPlainParts,
   isRedactedColumn,
   isValueRedactedColumn,
   keptOnRestoreColumns,
+  keptRowValue,
   restoreRedactedValue,
   type SnapshotRow
 } from './config-inventory.js'
@@ -143,6 +143,38 @@ export interface PlanOp {
   target_hash: string | null
   /** Columns written: every carried column for an insert, the differing ones for an update. */
   fields: string[]
+  /** `keep_instance_parts`: a row the target lacks that holds parts a restore never removes
+   *  (KEEP_ROW_ON_RESTORE): written back with those parts only instead of being deleted — and
+   *  deleted after all when, read under lock at apply time, it holds none. */
+  reason?: 'keep_instance_parts'
+}
+
+/** Per live row key, per kept column: what a restore would write instead of deleting it. */
+export type KeptLive = Map<string, Record<string, { write: unknown; redacted: unknown }>>
+
+/**
+ * The live rows of `tables` whose kept columns (KEEP_ROW_ON_RESTORE) hold parts a restore must
+ * keep, read raw (the snapshot form has them redacted away). Tables without kept columns are
+ * absent from the answer.
+ */
+export async function loadKeptLive(k: Knex, tables: string[]): Promise<Map<string, KeptLive>> {
+  const out = new Map<string, KeptLive>()
+  for (const t of tables) {
+    const kc = keptOnRestoreColumns(t)
+    if (kc.length === 0) continue
+    const rows = (await k(t).select('id', ...kc)) as Array<Record<string, unknown>>
+    const m: KeptLive = new Map()
+    for (const r of rows) {
+      const e: Record<string, { write: unknown; redacted: unknown }> = {}
+      for (const c of kc) {
+        const v = keptRowValue(t, c, r[c])
+        if (v) e[c] = v
+      }
+      if (Object.keys(e).length > 0) m.set(String(r.id), e)
+    }
+    out.set(t, m)
+  }
+  return out
 }
 
 export interface TablePlan {
@@ -204,6 +236,9 @@ export function planTable(
     /** Live rows deleted even with `deletes` off (a Hub promotion: steps of a promoted flow the
      *  source no longer has). */
     alsoDelete?: Set<string> | null
+    /** For a KEEP_ROW_ON_RESTORE table: the live rows holding parts to keep (loadKeptLive).
+     *  Absent = unknown: every such row is planned as kept and decided under lock at apply. */
+    keptLive?: KeptLive | null
   }
 ): TablePlan {
   const scope = opts.keys && opts.keys.size > 0 ? opts.keys : null
@@ -266,12 +301,24 @@ export function planTable(
       }
       // A row holding parts a restore must never remove (nivaro_settings_overrides: the
       // instance-owned keys and the push relay key) is not deleted: its kept columns are written
-      // back with only those parts (applyTablePlans reads them from the live row under lock).
+      // back with only those parts (applyTablePlans reads them from the live row under lock);
+      // the old behaviour, a plain delete, when the row holds nothing to keep.
       const kept = keptOnRestoreColumns(table).filter((c) => writableColumn(table, c, cols))
-      if (kept.length > 0) {
-        const fields = kept.filter((c) => hasPlainParts(row.data[c]))
+      const known = opts.keptLive ? opts.keptLive.get(key) : null
+      if (kept.length > 0 && (opts.keptLive == null || known)) {
+        // Already down to its kept parts: nothing to do, so a repeated restore plans nothing.
+        const fields = known
+          ? kept.filter((c) => known[c] && norm(known[c].redacted) !== norm(row.data[c]))
+          : kept
         if (fields.length > 0)
-          ops.push({ op: 'update', key, live_hash: row.hash, target_hash: null, fields })
+          ops.push({
+            op: 'update',
+            key,
+            live_hash: row.hash,
+            target_hash: null,
+            fields,
+            reason: 'keep_instance_parts'
+          })
         else unchanged++
         continue
       }
@@ -309,7 +356,8 @@ export function planHash(
     .map((p) => [
       p.table,
       p.ops.map(
-        (o) => `${o.op}:${o.key}:${o.live_hash ?? ''}:${o.target_hash ?? ''}:${o.fields.join(',')}`
+        (o) =>
+          `${o.op}:${o.key}:${o.live_hash ?? ''}:${o.target_hash ?? ''}:${o.fields.join(',')}${o.reason ? `:${o.reason}` : ''}`
       ),
       p.inactive_keys.map((k) => `skip:${k}`)
     ])
@@ -739,6 +787,38 @@ export async function applyTablePlans(
         }
       }
     }
+    if (o.op === 'update' && o.reason === 'keep_instance_parts') {
+      return {
+        table,
+        key: o.key,
+        op: 'update',
+        run: async () => {
+          // Decided on the row as it is now, under lock: its kept parts only, or — holding none
+          // after all — deleted as before. Never NULL (the column is NOT NULL).
+          const cur = (await trx.raw(
+            `${lead} SELECT ${o.fields.map((f) => `[${f}]`).join(', ')} FROM [${table}] WITH (UPDLOCK, HOLDLOCK) WHERE [id] = ?;`,
+            [o.key]
+          )) as Array<Record<string, unknown>>
+          if (!cur[0]) throw new Error('the row is gone — preview again')
+          const vals: Record<string, unknown> = {}
+          for (const f of o.fields) {
+            const v = keptRowValue(table, f, cur[0][f])
+            if (v) vals[f] = toDbValue(v.write, cols.get(f))
+          }
+          if (Object.keys(vals).length === 0) {
+            await trx.raw(`${lead} DELETE FROM [${table}] WHERE [id] = ?;`, [o.key])
+            c.deleted++
+            return
+          }
+          const names = Object.keys(vals)
+          await trx.raw(
+            `${lead} UPDATE [${table}] SET ${names.map((n) => `[${n}] = ?`).join(', ')} WHERE [id] = ?;`,
+            [...names.map((n) => vals[n] as never), o.key]
+          )
+          c.updated++
+        }
+      }
+    }
     const data = target[table]?.[o.key]?.data ?? {}
     const values: Record<string, unknown> = {}
     const byValue = o.fields.filter((f) => isValueRedactedColumn(table, f))
@@ -946,6 +1026,8 @@ export interface PublicRowChange {
   op: OpKind
   label: string | null
   fields: Array<{ field: string; now: unknown; was: unknown }>
+  /** `keep_instance_parts`: not deleted — cleared to the settings this instance keeps. */
+  reason?: 'keep_instance_parts'
 }
 
 export interface PublicTablePlan extends Omit<TablePlan, 'ops' | 'inactive_keys'> {
@@ -1052,7 +1134,8 @@ export function publicRows(
         field,
         now: shown(t0, field, l?.[field]),
         was: shown(t0, field, t?.[field])
-      }))
+      })),
+      ...(o.reason ? { reason: o.reason } : {})
     }
   })
 }
@@ -1166,6 +1249,7 @@ async function computeWith(
     loadActiveUsers(k, grantUserIds(target.tables, allowed))
   ])
   const isActiveUser = (u: string) => active.has(u.toUpperCase())
+  const keptLive = deletes ? await loadKeptLive(k, allowed) : new Map<string, KeptLive>()
   const plans: TablePlan[] = []
   for (const table of allowed) {
     if (!live || live.errors[table] || !live.tables[table]) {
@@ -1177,7 +1261,8 @@ async function computeWith(
         deletes,
         keys: sourceKeys(src, table),
         alsoDelete: sourceAlsoDelete(src, table),
-        isActiveUser
+        isActiveUser,
+        keptLive: keptLive.get(table) ?? null
       })
     )
   }
@@ -1431,6 +1516,9 @@ async function applyPlanned(
               trx as unknown as Knex,
               grantUserIds(plan.target.tables, hashTables)
             )
+            const keptLive = deletes
+              ? await loadKeptLive(trx as unknown as Knex, hashTables)
+              : new Map<string, KeptLive>()
             const plans = hashTables.map((t) =>
               planTable(
                 t,
@@ -1441,7 +1529,8 @@ async function applyPlanned(
                   deletes,
                   keys: sourceKeys(src, t),
                   alsoDelete: sourceAlsoDelete(src, t),
-                  isActiveUser: (u) => active.has(u.toUpperCase())
+                  isActiveUser: (u) => active.has(u.toUpperCase()),
+                  keptLive: keptLive.get(t) ?? null
                 }
               )
             )

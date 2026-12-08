@@ -51,7 +51,7 @@ async function activeAdminIds(): Promise<string[]> {
       .where('u.status', 'active')
       .whereNull('u.account_kind')
       .orderBy('u.id', 'asc')
-      .limit(50)
+      .limit(500)
       .select('u.id')
   )) as Array<{ id: string }>
   return rows.map((r) => String(r.id))

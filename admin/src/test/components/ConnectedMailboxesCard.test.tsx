@@ -154,8 +154,16 @@ describe('app-permission list', () => {
     fireEvent.change(input, { target: { value: 'B@Example.com' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     fireEvent.click(screen.getByRole('button', { name: 'Remove a@example.com' }))
+    // Removed: struck through with Undo, and the stop warning leads the pending panel.
+    expect(document.querySelector('[data-allowlist-removed]')?.textContent).toMatch(/a@example.com/)
+    const pending = document.querySelector('[data-allowlist-pending]') as HTMLElement
+    expect(pending.firstElementChild?.hasAttribute('data-allowlist-stops')).toBe(true)
     expect(screen.getByText(/will stop being read/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Save list' }))
+    expect(screen.queryByRole('button', { name: 'Save list' })).toBeNull()
+    // Two presses: the first only arms.
+    fireEvent.click(screen.getByRole('button', { name: /Save and stop reading 1 mailbox$/ }))
+    expect(api.put).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Click again to stop reading it/ }))
     await waitFor(() =>
       expect(api.put).toHaveBeenCalledWith('/mailboxes/app-allowlist', {
         app_allowlist: ['b@example.com'],
@@ -212,5 +220,62 @@ describe('app-permission list', () => {
       (await screen.findAllByText(/not available on a shared deployment/)).length
     ).toBeGreaterThan(0)
     expect(screen.queryByLabelText('Mailbox to list')).toBeNull()
+  })
+
+  it('remove then Undo, or re-add, is no change; at 20 the limit is said', async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => `m${i}@example.com`)
+    api.get.mockResolvedValue({
+      data: {
+        data: status({ list: twenty, source: 'setting', stored: twenty })
+      }
+    })
+    renderCard()
+    expect(await screen.findByText(/At most 20 mailboxes may be listed/)).toBeTruthy()
+    expect((screen.getByLabelText('Mailbox to list') as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove m3@example.com' }))
+    expect(document.querySelector('[data-allowlist-pending]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo removing m3@example.com' }))
+    expect(document.querySelector('[data-allowlist-pending]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove m3@example.com' }))
+    const input = screen.getByLabelText('Mailbox to list')
+    fireEvent.change(input, { target: { value: 'm3@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to list' }))
+    // Same set in another order: nothing to save.
+    expect(document.querySelector('[data-allowlist-pending]')).toBeNull()
+  })
+
+  it('the status line leaves unlisted app-mode mailboxes out of what is read', async () => {
+    const conn = (id: number, mailbox: string, mode: string) => ({
+      id,
+      mailbox_address: mailbox,
+      connected_user: null,
+      connected_at: null,
+      last_read_at: null,
+      last_error: null,
+      last_error_at: null,
+      enabled: true,
+      auth_mode: mode,
+      has_sign_in: mode === 'connected',
+      failed_messages: 0
+    })
+    api.get.mockResolvedValue({
+      data: {
+        data: status(
+          { list: ['a@example.com'], source: 'setting', stored: ['a@example.com'] },
+          {
+            connections: [
+              conn(1, 'a@example.com', 'app'),
+              conn(2, 'gone@example.com', 'app'),
+              conn(3, 'person@example.com', 'connected')
+            ]
+          }
+        )
+      }
+    })
+    renderCard()
+    expect((await screen.findByText(/^Reading 2 mailboxes/)).textContent).toBe(
+      'Reading 2 mailboxes: 1 with the app’s own permission, 1 as a signed-in account; 1 waiting to be listed.'
+    )
+    expect(screen.getByText('Needs attention')).toBeTruthy()
   })
 })

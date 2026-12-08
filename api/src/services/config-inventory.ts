@@ -651,7 +651,7 @@ export function redactSettingsOverrides(v: unknown): unknown {
  * snapshot, even if an uploaded file carries them), and every instance-owned key
  * (INSTANCE_OWNED_OVERRIDE_KEYS) exactly as the live row holds it — the snapshot's copy is
  * dropped, a live one is kept even when the snapshot has no row data at all. Always JSON text,
- * or null when nothing is left.
+ * never null (the column is NOT NULL, migration 269): `{}` when nothing is left.
  */
 export function restoreSettingsOverrides(snapshotValue: unknown, currentValue: unknown): unknown {
   const snap =
@@ -674,7 +674,6 @@ export function restoreSettingsOverrides(snapshotValue: unknown, currentValue: u
     if (cur && cur[k] !== undefined) out[k] = cur[k]
     else delete out[k]
   }
-  if (!snap && Object.keys(out).length === 0) return null
   return JSON.stringify(out)
 }
 
@@ -694,10 +693,10 @@ const VALUE_REDACTED: Record<
 }
 
 /**
- * Columns whose live value keeps parts a restore never removes (instance-owned keys, credentials
- * redacted by value). A restore that would DELETE such a row writes these columns instead (the
- * live row's kept parts only, via restoreRedactedValue with no snapshot value), so the row and
- * what it must keep survive. Today: `nivaro_settings_overrides.data`.
+ * Columns whose live value may hold parts a restore never removes (instance-owned keys, the push
+ * relay key and url). Today: `nivaro_settings_overrides.data`. A restore that would DELETE such a
+ * row deletes it only when nothing in it must be kept (the old behaviour); otherwise it writes
+ * these columns back with the kept parts only (see keptRowValue).
  */
 const KEEP_ROW_ON_RESTORE: Record<string, string[]> = { nivaro_settings_overrides: ['data'] }
 
@@ -706,17 +705,22 @@ export function keptOnRestoreColumns(table: string): string[] {
 }
 
 /**
- * Whether a kept column's (redacted) live value still holds anything a restore would clear: a
- * JSON object with at least one key whose value is not null / an empty object. A row already
- * down to its kept parts plans nothing, so a repeated restore is a no-op.
+ * For one kept column of a live row a restore would delete: null when the live value holds
+ * nothing that must be kept (the row may be deleted), else `{ write, redacted }` — the value a
+ * restore writes (kept parts only, JSON text) and its snapshot (redacted) form, which a planner
+ * compares with the live snapshot so a row already down to its kept parts plans nothing.
  */
-export function hasPlainParts(redactedValue: unknown): boolean {
-  if (redactedValue === null || redactedValue === undefined) return false
-  const o = jsonObject(redactedValue)
-  if (!o) return false
-  return Object.values(o).some(
-    (v) => v !== null && v !== undefined && !(isObj(v) && Object.keys(v).length === 0)
-  )
+export function keptRowValue(
+  table: string,
+  column: string,
+  liveRaw: unknown
+): { write: unknown; redacted: unknown } | null {
+  const r = VALUE_REDACTED[table]?.[column]
+  if (!r || !KEEP_ROW_ON_RESTORE[table]?.includes(column)) return null
+  const write = r.restore(undefined, liveRaw)
+  const o = jsonObject(write)
+  if (!o || Object.keys(o).length === 0) return null
+  return { write, redacted: r.redact(write) }
 }
 
 /** Whether a column is redacted by value (its credential parts come back from the live row). */

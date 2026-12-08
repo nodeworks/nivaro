@@ -1,4 +1,5 @@
 import type { Knex } from 'knex'
+import { isUniqueViolation } from '../../lib/unique-violation.js'
 import { isNivaroCloud, perAppJobs } from '../deployment-mode.js'
 import { instanceKey } from '../instance-key.js'
 import { type AppRegistration, cleanMailboxAddress } from './graph.js'
@@ -108,12 +109,14 @@ function parseData(raw: unknown): Record<string, unknown> {
   }
 }
 
-async function readRow(k: Knex): Promise<{ id: number; data: Record<string, unknown> } | null> {
+async function readRow(
+  k: Knex
+): Promise<{ id: number; data: Record<string, unknown>; raw: unknown } | null> {
   const row = (await k(TABLE)
     .where({ instance_key: instanceKey() })
     .orderBy('id', 'asc')
     .first('id', 'data')) as { id: number; data?: unknown } | undefined
-  return row ? { id: row.id, data: parseData(row.data) } : null
+  return row ? { id: row.id, data: parseData(row.data), raw: row.data } : null
 }
 
 function storedFrom(data: Record<string, unknown> | undefined): string[] {
@@ -269,16 +272,31 @@ export async function saveAppAllowlist(
   const prev = row?.data[MAILBOXES_KEY]
   const section = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : {}
   const data = { ...(row?.data ?? {}), [MAILBOXES_KEY]: { ...section, app_allowlist: after } }
-  if (row)
-    await k(TABLE)
-      .where({ id: row.id })
-      .update({ data: JSON.stringify(data), updated_at: new Date() })
-  else
-    await k(TABLE).insert({
-      instance_key: instanceKey(),
-      data: JSON.stringify(data),
-      updated_at: new Date()
-    })
+  const stale = () =>
+    new AllowlistError(
+      'Someone else changed these settings meanwhile. Look at the current list, then save again.',
+      409,
+      'ALLOWLIST_STALE'
+    )
+  if (row) {
+    // Compare-and-set on the row as read: a save that raced another write of this row (another
+    // allowlist save, or any feature saving its own key) changes nothing and asks to retry.
+    const q = k(TABLE).where({ id: row.id })
+    if (typeof row.raw === 'string') q.andWhere('data', row.raw)
+    const n = await q.update({ data: JSON.stringify(data), updated_at: new Date() })
+    if (Number(n) === 0) throw stale()
+  } else {
+    try {
+      await k(TABLE).insert({
+        instance_key: instanceKey(),
+        data: JSON.stringify(data),
+        updated_at: new Date()
+      })
+    } catch (err) {
+      if (isUniqueViolation(err)) throw stale()
+      throw err
+    }
+  }
   return { before, after, state: await appAllowlistState(k, env) }
 }
 
