@@ -27,7 +27,7 @@ function fakeRedis() {
     async hdel(k: string, f: string) {
       h.get(k)?.delete(f)
     },
-    async expire() {},
+    async expire(_key: string, _ttl?: number) {},
     async get(k: string) {
       return kv.get(k) ?? null
     },
@@ -47,13 +47,44 @@ describe('recorded outside rooms', () => {
     expect(first).toBe(outsideSfuRoomName('aaaaaaaaaa', null, R, 'S1'))
     tag.v = 'bbbbbbbbbb'
     expect(await rooms.outsideRoomNameFor(redis as never, null, R, 'S1', 2)).toBe(first)
-    expect(await rooms.outsideRoomNameOf(redis as never, null, R, 'S1')).toBe(first)
+    expect(await rooms.outsideRoomNamesOf(redis as never, null, R, 'S1')).toEqual({
+      names: [first],
+      recorded: true
+    })
     // A new session (a rotation) gets a room under the new tag.
     const next = await rooms.outsideRoomNameFor(redis as never, null, R, 'S2', 3)
     expect(next.startsWith('nvr-obbbbbbbbbb-')).toBe(true)
     expect(
       (await rooms.recordedOutsideRooms(redis as never, null)).map((r) => r.name).sort()
     ).toEqual([first, next].sort())
+  })
+
+  it('no record for a live session is UNKNOWN: every name it could have, never a guess', async () => {
+    const redis = fakeRedis()
+    tag.v = 'aaaaaaaaaa'
+    await rooms.outsidePrefixes(redis as never, null, 1_000) // the tag in force is noted
+    tag.v = 'bbbbbbbbbb'
+    // The record expired / was lost while the call ran.
+    const got = await rooms.outsideRoomNamesOf(redis as never, null, R, 'S1', 2_000)
+    expect(got.recorded).toBe(false)
+    expect(got.names.sort()).toEqual(
+      [
+        outsideSfuRoomName('bbbbbbbbbb', null, R, 'S1'),
+        outsideSfuRoomName('aaaaaaaaaa', null, R, 'S1')
+      ].sort()
+    )
+  })
+
+  it('every use of a live record renews it (no expiry mid-call)', async () => {
+    const redis = fakeRedis()
+    const expire = vi.fn(async (_key: string, _ttl?: number) => {})
+    redis.expire = expire
+    await rooms.outsideRoomNameFor(redis as never, null, R, 'S1')
+    expire.mockClear()
+    await rooms.outsideRoomNameFor(redis as never, null, R, 'S1')
+    await rooms.outsideRoomNamesOf(redis as never, null, R, 'S1')
+    await rooms.keepOutsideRooms(redis as never, null)
+    expect(expire.mock.calls.filter((c) => String(c[0]).endsWith(':outside-rooms'))).toHaveLength(3)
   })
 
   it('a name that cannot be recorded throws (the token is refused)', async () => {

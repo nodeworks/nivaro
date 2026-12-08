@@ -12,8 +12,13 @@ import { outsideRoomPrefix, outsideSfuRoomName } from './huddle-sfu.js'
  *  - every outside room name is recorded when its first token is minted, per app
  *    (`nvr:huddle:<tenant>:outside-rooms`, field = LiveKit name, value = {room, session, at});
  *    a call keeps its recorded name for its whole session, whatever the tag does meanwhile;
+ *  - a call's room is recorded when its session is born (join, rotation) and before any token
+ *    names it; the record is renewed on every token, ping and reconcile of a live call, and
+ *    forgotten only when a complete sweep finds that session gone (plus a keep window);
  *  - eviction, rotation, reconcile and server-change cleanup act on the recorded names (plus
- *    the current tag's prefix), never on a recomputed prefix alone;
+ *    the current and previous tags' prefixes), never on a recomputed prefix alone; a live
+ *    session with NO record is unknown — every name it could have is closed and the call moves
+ *    to a fresh, recorded room (fail closed), never a guess from the current tag;
  *  - the previous tag is kept (`nvr:huddle:<tenant>:outside-tag`) and its prefix swept for one
  *    retire window after a change.
  * Fail closed: a name that cannot be recorded refuses the token.
@@ -70,9 +75,55 @@ export async function recordedRoomName(
 }
 
 /**
- * The LiveKit name of `room`'s call in `session`: the recorded one when this call already has
- * one (a tag change mid-call never splits it), else made from the current tag and recorded now.
- * Throws when it cannot be recorded (the caller refuses the token: no room it cannot track).
+ * This app's instance tags: the current one, and the previous one for one keep window after it
+ * changed. Notes a change as it goes (the stored tag moves to `prev`) and renews the stored
+ * state. A Redis failure answers the current tag only.
+ */
+export async function outsideTags(
+  redis: RoomsRedis,
+  tenant: string | null,
+  now = Date.now()
+): Promise<{ current: string; prev: string | null }> {
+  const tag = outsideRoomTag()
+  try {
+    const raw = await redis.get(tagKey(tenant))
+    const stored = raw ? (JSON.parse(raw) as { tag?: string; prev?: string; until?: number }) : {}
+    if (stored.tag !== tag) {
+      const next = stored.tag
+        ? { tag, prev: stored.tag, until: now + OUTSIDE_ROOM_RECORD_KEEP_MS }
+        : { tag }
+      await redis.set(tagKey(tenant), JSON.stringify(next), 'EX', RECORD_TTL_S)
+      return { current: tag, prev: next.prev ?? null }
+    }
+    await redis.expire(tagKey(tenant), RECORD_TTL_S)
+    return { current: tag, prev: stored.prev && Number(stored.until) > now ? stored.prev : null }
+  } catch {
+    return { current: tag, prev: null }
+  }
+}
+
+/** The name prefixes that are this app's (current tag; previous tag inside its window). */
+export async function outsidePrefixes(
+  redis: RoomsRedis,
+  tenant: string | null,
+  now = Date.now()
+): Promise<string[]> {
+  const t = await outsideTags(redis, tenant, now)
+  return t.prev
+    ? [outsideRoomPrefix(t.current), outsideRoomPrefix(t.prev)]
+    : [outsideRoomPrefix(t.current)]
+}
+
+/** Keep the records alive while calls run (token, ping, reconcile renew it). */
+export async function keepOutsideRooms(redis: RoomsRedis, tenant: string | null): Promise<void> {
+  await redis.expire(roomsKey(tenant), RECORD_TTL_S)
+}
+
+/**
+ * Record the LiveKit name of `room`'s call in `session` (made from the current tag) unless it
+ * already has one, and answer it. A call keeps its recorded name whatever the tag does
+ * meanwhile. Called when a session is born (join, rotation) and before any token names the
+ * room. Throws when it cannot be recorded (the caller refuses: no room it cannot track).
  */
 export async function outsideRoomNameFor(
   redis: RoomsRedis,
@@ -82,24 +133,40 @@ export async function outsideRoomNameFor(
   now = Date.now()
 ): Promise<string> {
   const known = await recordedRoomName(redis, tenant, room, session)
-  if (known) return known
-  const name = outsideSfuRoomName(outsideRoomTag(), tenant, room, session)
+  if (known) {
+    await keepOutsideRooms(redis, tenant)
+    return known
+  }
+  const { current } = await outsideTags(redis, tenant, now)
+  const name = outsideSfuRoomName(current, tenant, room, session)
   await redis.hset(roomsKey(tenant), name, JSON.stringify({ room, session, at: now }))
-  await redis.expire(roomsKey(tenant), RECORD_TTL_S)
+  await keepOutsideRooms(redis, tenant)
   return name
 }
 
-/** The recorded name, or the current-tag name WITHOUT recording it (eviction, reconcile). */
-export async function outsideRoomNameOf(
+/**
+ * The LiveKit room(s) `room`'s call in `session` may be in, for eviction, rotation and the
+ * reconcile — never recording anything. `recorded: true` = its one recorded name (renewed). No
+ * record = UNKNOWN (lost, expired): never a guess from the current tag alone; the answer is every
+ * name the call could have under the current and the previous tag, and `recorded: false` tells
+ * the caller to fail closed (close them all and move the call to a fresh, recorded room).
+ */
+export async function outsideRoomNamesOf(
   redis: RoomsRedis,
   tenant: string | null,
   room: string,
-  session: string
-): Promise<string> {
-  return (
-    (await recordedRoomName(redis, tenant, room, session)) ??
-    outsideSfuRoomName(outsideRoomTag(), tenant, room, session)
-  )
+  session: string,
+  now = Date.now()
+): Promise<{ names: string[]; recorded: boolean }> {
+  const known = await recordedRoomName(redis, tenant, room, session)
+  if (known) {
+    await keepOutsideRooms(redis, tenant).catch(() => undefined)
+    return { names: [known], recorded: true }
+  }
+  const t = await outsideTags(redis, tenant, now)
+  const names = [outsideSfuRoomName(t.current, tenant, room, session)]
+  if (t.prev) names.push(outsideSfuRoomName(t.prev, tenant, room, session))
+  return { names, recorded: false }
 }
 
 export async function forgetOutsideRoom(
@@ -110,32 +177,15 @@ export async function forgetOutsideRoom(
   await redis.hdel(roomsKey(tenant), name)
 }
 
-/**
- * The name prefixes that are this app's: the current tag's, and the previous tag's for one keep
- * window after it changed. Notes a change of tag as it goes (the stored tag moves to `prev`).
- * A Redis failure answers the current prefix only (the recorded names still cover live calls).
- */
-export async function outsidePrefixes(
+/** A live call's record was used now: its keep window counts from here (reconcile). */
+export async function touchOutsideRoom(
   redis: RoomsRedis,
   tenant: string | null,
+  name: string,
+  room: string,
+  session: string,
   now = Date.now()
-): Promise<string[]> {
-  const tag = outsideRoomTag()
-  const current = outsideRoomPrefix(tag)
-  try {
-    const raw = await redis.get(tagKey(tenant))
-    const stored = raw ? (JSON.parse(raw) as { tag?: string; prev?: string; until?: number }) : {}
-    if (stored.tag !== tag) {
-      const next = stored.tag
-        ? { tag, prev: stored.tag, until: now + OUTSIDE_ROOM_RECORD_KEEP_MS }
-        : { tag }
-      await redis.set(tagKey(tenant), JSON.stringify(next), 'EX', RECORD_TTL_S)
-      return next.prev ? [current, outsideRoomPrefix(next.prev)] : [current]
-    }
-    await redis.expire(tagKey(tenant), RECORD_TTL_S)
-    if (stored.prev && Number(stored.until) > now) return [current, outsideRoomPrefix(stored.prev)]
-    return [current]
-  } catch {
-    return [current]
-  }
+): Promise<void> {
+  await redis.hset(roomsKey(tenant), name, JSON.stringify({ room, session, at: now }))
+  await keepOutsideRooms(redis, tenant)
 }

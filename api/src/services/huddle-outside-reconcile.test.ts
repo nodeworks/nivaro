@@ -356,8 +356,10 @@ describe('the instance tag changed mid-call (security review of the tag change)'
     const rotated: string[] = []
     const deps = {
       ...w.deps,
-      roomName: async (room: string, session: string) =>
-        room === A && session === 'S1' ? oldName : nameOf(room, session),
+      roomNames: async (room: string, session: string) => ({
+        names: [room === A && session === 'S1' ? oldName : nameOf(room, session)],
+        recorded: true
+      }),
       recorded: async () => [{ name: oldName, room: A, session: 'S1', at: NOW_S * 1000 - 600_000 }],
       prefixes: async () => [outsideSfuRoomName(TAG, null, A, 'x').slice(0, 16)],
       rotate: async (room: string) => void rotated.push(room)
@@ -393,6 +395,70 @@ describe('the instance tag changed mid-call (security review of the tag change)'
     expect(w.deleted.sort()).toEqual([endedName, prevName].sort())
     // Not listed any more and past the keep window: forgotten.
     expect(forgotten).toEqual(['nvr-oold-long-gone'])
+  })
+})
+
+describe('a live call without a room record (security review: no current-tag guess)', () => {
+  it('record lost mid-call (expired, tag changed): the call is moved, never guessed', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#replay'])
+    const rotated: string[] = []
+    const deps = {
+      ...w.deps,
+      roomNames: async (room: string, session: string) => ({
+        names: [outsideSfuRoomName('newtag0000', null, room, session), nameOf(room, session)],
+        recorded: false
+      }),
+      rotate: async (room: string) => void rotated.push(room)
+    }
+    const r = createOutsideReconciler(deps)
+    await r.reconcileRoom(A)
+    expect(rotated).toEqual([A])
+    // Nobody is listed or removed from a guessed room.
+    expect(w.removed).toEqual([])
+    rotated.length = 0
+    await r.sweep()
+    expect(rotated).toEqual([A])
+    expect(w.warns.join(' ')).toMatch(/no room record/)
+  })
+
+  it('records are forgotten only by a complete tick, for a session that is gone', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']])
+    const forgotten: string[] = []
+    const old = NOW_S * 1000 - 3_600_000
+    const deps = {
+      ...w.deps,
+      recorded: async () => [
+        // live call, record not touched for an hour: kept (its session still runs)
+        { name: 'nvr-o-unlisted-live', room: A, session: 'S1', at: old },
+        // ended call
+        { name: 'nvr-o-ended', room: B, session: 'GONE', at: old }
+      ],
+      forget: async (name: string) => void forgotten.push(name)
+    }
+    await createOutsideReconciler(deps).sweep()
+    expect(forgotten).toEqual(['nvr-o-ended'])
+    // A tick that could not read every call forgets nothing.
+    forgotten.length = 0
+    const broken = {
+      ...deps,
+      session: async (room: string) => {
+        if (room === A) throw new Error('down')
+        return w.sessions.get(room) ?? null
+      }
+    }
+    await createOutsideReconciler(broken).sweep()
+    expect(forgotten).toEqual([])
+  })
+
+  it('a live recorded call is touched every tick (its keep window starts again)', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']])
+    const touched: string[] = []
+    const deps = { ...w.deps, touch: async (name: string) => void touched.push(name) }
+    await createOutsideReconciler(deps).sweep()
+    expect(touched).toEqual([nameOf(A, 'S1')])
   })
 })
 

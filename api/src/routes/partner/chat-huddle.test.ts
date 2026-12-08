@@ -471,6 +471,36 @@ describe('partner huddle doorway', () => {
     }
   })
 
+  it('record lost + tag change mid-call: the eviction closes every room the call could be in', async () => {
+    const { config } = await import('../../config.js')
+    const was = config.ADMIN_URL
+    const r = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
+    const a = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const b = (await post('/join', { room: r, relay: true }, fx.USER_A3)).json().data.self as string
+    const tokenFor = (seat: string, user: string) =>
+      get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}&relay=1`, user)
+    const before = (await tokenFor(b, fx.USER_A3)).json().data.room as string
+    try {
+      ;(config as { ADMIN_URL: string }).ADMIN_URL = 'https://moved-again.example'
+      // The record expired / was lost while the call ran.
+      redis.store.delete('nvr:huddle:-:outside-rooms')
+      sfu.deleted.length = 0
+      await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
+      chat.clearChatCaches()
+      expect((await post('/ping', { room: r, seat: a })).statusCode).toBe(404)
+      // No guess: the real (old-tag) room is closed, and the current-tag name too.
+      const closed = sfu.deleted.map((x) => x[1] as string)
+      expect(closed).toContain(before)
+      expect(closed.some((n) => n.slice(0, 16) !== before.slice(0, 16))).toBe(true)
+      // The call moved to a fresh, recorded room the remaining seat can get a token for.
+      const after = await tokenFor(b, fx.USER_A3)
+      expect(after.statusCode).toBe(200)
+      expect(after.json().data.room).not.toBe(before)
+    } finally {
+      ;(config as { ADMIN_URL: string }).ADMIN_URL = was
+    }
+  })
+
   it('evicts on the next ping once access is lost', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
     const seat = (await post('/join', { room: r, relay: true })).json().data.self as string

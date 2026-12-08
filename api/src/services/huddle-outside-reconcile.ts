@@ -8,8 +8,9 @@ import {
   forgetOutsideRoom,
   OUTSIDE_ROOM_RECORD_KEEP_MS,
   outsidePrefixes,
-  outsideRoomNameOf,
-  recordedOutsideRooms
+  outsideRoomNamesOf,
+  recordedOutsideRooms,
+  touchOutsideRoom
 } from './huddle-outside-rooms.js'
 import type { CallRefusal } from './huddle-seat.js'
 import { getHuddleSettings, outsideSfuServer, retiredOutsideServers } from './huddle-settings.js'
@@ -83,9 +84,12 @@ export interface OutsideReconcileDeps {
   listParticipants(s: SfuServer, room: string): Promise<string[]>
   removeParticipant(s: SfuServer, room: string, identity: string): Promise<void>
   deleteRoom(s: SfuServer, room: string): Promise<void>
-  /** The call's recorded LiveKit room name (huddle-outside-rooms.ts; absent = made from the
-   *  current tag). Throws on a failed read. */
-  roomName?(room: string, session: string): Promise<string>
+  /** The call's recorded LiveKit room (huddle-outside-rooms.ts): `recorded: false` = no record
+   *  for a live session — unknown, every name it could have (absent dep = the current tag's
+   *  name, tests). Throws on a failed read. */
+  roomNames?(room: string, session: string): Promise<{ names: string[]; recorded: boolean }>
+  /** A live call's record was seen in use now (its keep window counts from the last time). */
+  touch?(name: string, room: string, session: string): Promise<void>
   /** Every recorded room of this app, any tag (absent = none). */
   recorded?(): Promise<Array<{ name: string; room: string; session: string; at: number }>>
   /** The prefixes that are ours: the current tag's, and a previous tag's for its window. */
@@ -121,18 +125,28 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
   const cursor = appBox(() => 0)
   const knownCursor = appBox(() => 0)
 
-  /** The call's room: the recorded name (a tag change since never hides it), else the current
-   *  tag's. */
-  const nameOf = (room: string, session: string): Promise<string> =>
-    deps.roomName
-      ? deps.roomName(room, session)
-      : Promise.resolve(outsideSfuRoomName(deps.tag(), deps.tenant(), room, session))
+  /** The call's room: its recorded name (a tag change since never hides it), or — no record —
+   *  unknown (`recorded: false`), never a guess. */
+  const namesOf = (room: string, session: string) =>
+    deps.roomNames
+      ? deps.roomNames(room, session)
+      : Promise.resolve({
+          names: [outsideSfuRoomName(deps.tag(), deps.tenant(), room, session)],
+          recorded: true
+        })
+
+  /** A live call whose room has no record: fail closed — close every room it could be in and
+   *  move it to a fresh, recorded one (the rotation does both). */
+  async function moveUnrecorded(room: string): Promise<void> {
+    deps.warn({ room }, 'huddle: an outside call had no room record; moved to a fresh room')
+    await deps.rotate?.(room)
+  }
 
   /** Which rooms on a server are ours: a prefix of ours (current tag, previous tag in its
    *  window), or a recorded name. A failed read of either falls back to the current prefix. */
   async function oursRule(): Promise<{
     ours: (name: string) => boolean
-    recorded: Array<{ name: string; at: number }>
+    recorded: Array<{ name: string; room: string; session: string; at: number }>
   }> {
     const prefixes = deps.prefixes
       ? await deps.prefixes().catch(() => [outsideRoomPrefix(deps.tag())])
@@ -154,7 +168,12 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     // No huddle: its LiveKit room was closed when it ended (an unknown room left behind is the
     // sweep's to close).
     if (!session) return { ok: true, removed: 0 }
-    const name = await nameOf(room, session)
+    const rn = await namesOf(room, session)
+    if (!rn.recorded) {
+      await moveUnrecorded(room)
+      return { ok: true, removed: 0 }
+    }
+    const name = rn.names[0]
     let identities: string[]
     try {
       identities = await deps.listParticipants(server, name)
@@ -258,6 +277,7 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     knownCursor.value = complete ? 0 : from + window.length
     const expected = new Set<string>()
     const live: string[] = []
+    const unrecorded: string[] = []
     for (const room of window) {
       try {
         if (!OUTSIDE_ROOM_RE.test(room)) {
@@ -266,7 +286,13 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
         }
         const session = await deps.session(room)
         if (session) {
-          expected.add(await nameOf(room, session))
+          const rn = await namesOf(room, session)
+          if (!rn.recorded) {
+            unrecorded.push(room)
+            continue
+          }
+          expected.add(rn.names[0])
+          await deps.touch?.(rn.names[0], room, session)
           live.push(room)
           continue
         }
@@ -283,6 +309,12 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
       }
     }
     if (live.length) await deps.registry.keep()
+    // Live calls with no room record: moved to fresh, recorded rooms (bounded per tick).
+    for (const room of unrecorded.slice(0, OUTSIDE_RECONCILE_MAX_ROOMS)) {
+      await moveUnrecorded(room).catch((err) =>
+        deps.warn({ err, room }, 'huddle: moving the outside call to a fresh room failed')
+      )
+    }
     // In turn: each tick starts where the last one stopped.
     const start = live.length ? cursor.value % live.length : 0
     const batch = [...live.slice(start), ...live.slice(0, start)].slice(
@@ -310,11 +342,18 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     const nowS = now() / 1000
     // A recorded room that is gone from the server and past its keep window is forgotten (a
     // token LiveKit refreshed for someone in it has run out by then).
+    // Only a COMPLETE tick forgets, and only a record whose session that call no longer runs,
+    // gone from the server and unused for a whole keep window.
     const listed = new Set(rooms.map((r) => r.name))
-    for (const rec of rule.recorded) {
+    for (const rec of complete ? rule.recorded : []) {
       if (expected.has(rec.name) || listed.has(rec.name)) continue
       if (now() - rec.at < OUTSIDE_ROOM_RECORD_KEEP_MS) continue
-      await deps.forget?.(rec.name).catch(() => undefined)
+      try {
+        if ((await deps.session(rec.room)) === rec.session) continue
+        await deps.forget?.(rec.name)
+      } catch {
+        /* next tick */
+      }
     }
     for (const r of rooms) {
       if (!rule.ours(r.name) || expected.has(r.name)) continue
@@ -398,7 +437,8 @@ export function defaultOutsideReconcileDeps(app: FastifyInstance): OutsideReconc
     session: (room) => huddleSession(redis, tenant(), room),
     peers: (room) => huddlePeers(redis, tenant(), room),
     registry: outsideCallRegistry(redis),
-    roomName: (room, session) => outsideRoomNameOf(redis, tenant(), room, session),
+    roomNames: (room, session) => outsideRoomNamesOf(redis, tenant(), room, session),
+    touch: (name, room, session) => touchOutsideRoom(redis, tenant(), name, room, session),
     recorded: () => recordedOutsideRooms(redis, tenant()),
     prefixes: () => outsidePrefixes(redis, tenant()),
     forget: (name) => forgetOutsideRoom(redis, tenant(), name),

@@ -294,6 +294,11 @@ export interface HuddleDeps {
   /** Review I-1: register an outside room's call (before the seat is written) so the reconcile
    *  sweep can see it. Throws = the join is refused (no call the reconcile cannot see). */
   outsideRegister?(room: string): Promise<void>
+  /** Security review: record the LiveKit room name of an outside call's new session (join,
+   *  rotation) — huddle-outside-rooms.ts. Throws = the join is refused. */
+  outsideRecord?(tenant: string | null, room: string, session: string): Promise<void>
+  /** Keep an outside call's registry and room records alive (every ping of a live seat). */
+  outsideKeep?(tenant: string | null): Promise<void>
   /** Review I-1: an outside room's roster changed — reconcile its media room soon (coalesced;
    *  never awaited). */
   outsideReconcile?(room: string): void
@@ -368,6 +373,18 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
       const { outsideReconcileRegistry } = await import('./huddle-outside-reconcile.js')
       await outsideReconcileRegistry(app).add(room)
     },
+    async outsideRecord(tenant, room, session) {
+      const { outsideRoomNameFor } = await import('./huddle-outside-rooms.js')
+      await outsideRoomNameFor(app.redis as unknown as HuddleRedis, tenant, room, session)
+    },
+    async outsideKeep(tenant) {
+      const [{ keepOutsideRooms }, { outsideReconcileRegistry }] = await Promise.all([
+        import('./huddle-outside-rooms.js'),
+        import('./huddle-outside-reconcile.js')
+      ])
+      await keepOutsideRooms(app.redis as unknown as HuddleRedis, tenant)
+      await outsideReconcileRegistry(app).keep()
+    },
     outsideReconcile(room) {
       void import('./huddle-outside-reconcile.js')
         .then(({ outsideReconcilerFor }) => outsideReconcilerFor(app).soon(room))
@@ -401,13 +418,19 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
         return
       }
       const server = picked.server
-      // An outside call: its RECORDED room name (a tag change since never hides it).
-      const { outsideRoomNameOf } = await import('./huddle-outside-rooms.js')
-      const name = picked.outside
-        ? await outsideRoomNameOf(app.redis as unknown as HuddleRedis, tenant, room, session)
-        : sfuRoomName(tenant, room, session)
-      if (identity) await sfuRemoveParticipant(server, name, identity)
-      else await sfuDeleteRoom(server, name)
+      // An outside call: its RECORDED room (a tag change since never hides it); with no record,
+      // every name it could have (current and previous tag) — never a guess.
+      let names = [sfuRoomName(tenant, room, session)]
+      if (picked.outside) {
+        const { outsideRoomNamesOf } = await import('./huddle-outside-rooms.js')
+        names = (
+          await outsideRoomNamesOf(app.redis as unknown as HuddleRedis, tenant, room, session)
+        ).names
+      }
+      for (const name of names) {
+        if (identity) await sfuRemoveParticipant(server, name, identity)
+        else await sfuDeleteRoom(server, name)
+      }
     },
     async noteWriterRefusal(room, writer) {
       const { getUser } = await import('./users.js')

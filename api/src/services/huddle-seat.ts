@@ -140,6 +140,12 @@ export async function rotateOutsideCall(
   const next = randomBytes(12).toString('base64url')
   // The new session first: a token asked for from now on names the new room.
   const k = huddleKeys(tenant, room)
+  // The new room is recorded before the session moves (a token for it can only name a recorded
+  // room); a record that cannot be written still moves the call — the old room is closed either
+  // way, and a token is refused until the new one can be recorded.
+  await deps
+    .outsideRecord?.(tenant, room, next)
+    .catch((err) => deps.warn({ err, room }, 'huddle: recording the new outside room failed'))
   await deps.redis.set(k.session, next, 'EX', HUDDLE_KEY_TTL_S)
   const h = scope.scopedRoomNow(`huddle:${room}`)
   if (h) io.to(h).emit('huddle:session', { room })
@@ -389,12 +395,11 @@ export function createSeatOps(
           await evict(r, stale, null)
         }
         await deps.redis.del(k.mode)
-        await deps.redis.set(
-          k.session,
-          randomBytes(12).toString('base64url'),
-          'EX',
-          HUDDLE_KEY_TTL_S
-        )
+        const session = randomBytes(12).toString('base64url')
+        // An outside call's room is recorded from its birth (huddle-outside-rooms.ts): a live
+        // session with no record is treated as unknown and moved (fail closed).
+        if (outside) await deps.outsideRecord?.(tenant, r, session)
+        await deps.redis.set(k.session, session, 'EX', HUDDLE_KEY_TTL_S)
         await deps.redis.set(k.start, String(resumed?.start ?? since), 'EX', HUDDLE_KEY_TTL_S)
       }
       // #2859: one more person than the mesh comfortably carries → everyone moves to the SFU.
@@ -522,6 +527,9 @@ export function createSeatOps(
       // A seat displaced or pruned has no meta row: a heartbeat never brings it back.
       if ((await ownerOf(room, seat)) == null) return false
       await touchHuddleSeat(deps.redis, scope.tenantNow(), room, seat, user.id)
+      // A live outside call's registry and room records never expire under it.
+      if (deps.outsideKeep && (await huddleRoomIsOutside(deps, room)))
+        await deps.outsideKeep(scope.tenantNow()).catch(() => undefined)
       return true
     } catch {
       /* the next ping tries again */
