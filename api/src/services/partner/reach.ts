@@ -525,6 +525,27 @@ export interface ReachBatch {
   reachableAmong(orgId: string, userIds: string[]): Promise<Set<string>>
 }
 
+/**
+ * Run at most `limit` jobs at once; the rest wait in order. A finished job hands its place
+ * straight to the next waiter (the count never drops in between), so a newcomer arriving at that
+ * moment cannot slip in beside the woken waiter.
+ */
+export function boundedSlots(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let running = 0
+  const waiting: Array<() => void> = []
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (running >= limit) await new Promise<void>((r) => waiting.push(r))
+    else running++
+    try {
+      return await fn()
+    } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else running--
+    }
+  }
+}
+
 export function reachBatch(opts: { concurrency?: number } = {}): ReachBatch {
   const limit = Math.max(1, opts.concurrency ?? REACH_BATCH_CONCURRENCY)
   const status = new Map<string, boolean>()
@@ -532,19 +553,7 @@ export function reachBatch(opts: { concurrency?: number } = {}): ReachBatch {
   const active = new Map<string, boolean>()
   const full = new Map<string, Promise<Set<string>>>()
   let admins: Promise<Set<string>> | null = null
-  let running = 0
-  const waiting: Array<() => void> = []
-
-  const slot = async <T>(fn: () => Promise<T>): Promise<T> => {
-    if (running >= limit) await new Promise<void>((r) => waiting.push(r))
-    running++
-    try {
-      return await fn()
-    } finally {
-      running--
-      waiting.shift()?.()
-    }
-  }
+  const slot = boundedSlots(limit)
 
   const preload = async (orgIds: string[]): Promise<void> => {
     const ids = [...new Set(orgIds.map(up).filter((v) => UUID_RE.test(v)))].filter(

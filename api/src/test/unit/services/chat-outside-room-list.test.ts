@@ -234,3 +234,46 @@ describe('reachableOrgsFor (review M-6)', () => {
     expect(hook.fn).not.toHaveBeenCalled()
   })
 })
+
+describe('boundedSlots (re-review nit: the limit is exact)', () => {
+  it('never runs more than the limit, even when a newcomer arrives as a place is handed over', async () => {
+    // A newcomer whose microtask lands between a finished job and the woken waiter must wait.
+    for (let hops = 0; hops < 12; hops++) {
+      const slot = reach.boundedSlots(1)
+      let now = 0
+      let max = 0
+      const job = (wait: Promise<void>) => async () => {
+        now++
+        max = Math.max(max, now)
+        await wait
+        now--
+      }
+      let open = () => {}
+      const gate = new Promise<void>((r) => {
+        open = r
+      })
+      const a = slot(job(gate))
+      const b = slot(job(Promise.resolve()))
+      open()
+      let p: Promise<unknown> = Promise.resolve()
+      for (let i = 0; i < hops; i++) p = p.then(() => {})
+      const c = p.then(() => slot(job(Promise.resolve())))
+      await Promise.all([a, b, c])
+      expect(max, `hops ${hops}`).toBe(1)
+    }
+  })
+
+  it('runs every job, in order of arrival, up to the limit at once', async () => {
+    const slot = reach.boundedSlots(2)
+    const order: number[] = []
+    await Promise.all(
+      [1, 2, 3, 4, 5].map((n) =>
+        slot(async () => {
+          order.push(n)
+          await new Promise((r) => setTimeout(r, 5))
+        })
+      )
+    )
+    expect(order).toEqual([1, 2, 3, 4, 5])
+  })
+})
