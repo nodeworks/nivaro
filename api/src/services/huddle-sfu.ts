@@ -52,6 +52,25 @@ export function sfuRoomName(tenant: string | null, room: string, session: string
   return `nvr-${digest.slice(0, 32)}`
 }
 
+/**
+ * The LiveKit room name of an OUTSIDE room's huddle (vendor chat part 2): `nvr-o<tag>-<hash>`,
+ * where `tag` names this instance (huddle-outside.ts outsideRoomTag). Two environments may share
+ * one vendor media server; the tag lets each close only its own rooms (sfuCloseAllRooms).
+ */
+export function outsideSfuRoomName(
+  tag: string,
+  tenant: string | null,
+  room: string,
+  session: string
+): string {
+  return `${outsideRoomPrefix(tag)}${sfuRoomName(tenant, room, session).slice(4)}`
+}
+
+/** The name prefix of every outside room this instance makes on a media server. */
+export function outsideRoomPrefix(tag: string): string {
+  return `nvr-o${tag}-`
+}
+
 /** Participant identity: the person AND their socket, so two tabs are two participants. */
 export function sfuIdentity(userId: string, socket: string): string {
   return `${userId}#${socket}`
@@ -179,6 +198,8 @@ export function mintOutsideJoinToken(opts: {
   userId: string
   seat: string
   name: string | null
+  /** This instance's outside room tag (huddle-outside.ts outsideRoomTag). */
+  tag: string
   now?: number
 }): {
   url: string
@@ -188,7 +209,7 @@ export function mintOutsideJoinToken(opts: {
   ttl_s: number
   relay_only: true
 } {
-  const room = sfuRoomName(opts.tenant, opts.room, opts.session)
+  const room = outsideSfuRoomName(opts.tag, opts.tenant, opts.room, opts.session)
   const identity = sfuIdentity(opts.userId, opts.seat)
   const token = mintLiveKitToken({
     apiKey: opts.server.livekit_api_key,
@@ -335,23 +356,28 @@ export async function sfuDeleteRoom(
 }
 
 /**
- * Close every room on a media server (vendor chat part 2): the outside server carries only
- * outside-room huddles, so when an admin clears or changes it, everyone still connected there is
- * dropped with the OLD credentials (afterwards nothing could evict them). Lists the rooms, then
- * deletes each; answers how many were closed. Throws when the list fails.
+ * Close this instance's rooms on a media server (vendor chat part 2): when an admin clears or
+ * changes the outside server, everyone still connected there through THIS instance is dropped
+ * with the OLD credentials (afterwards nothing could evict them). Only rooms whose name starts
+ * with `opts.prefix` (outsideRoomPrefix) — another environment sharing the server keeps its
+ * calls. Lists the rooms, then deletes each match; answers how many were closed. Throws when the
+ * list fails or no prefix is given.
  */
 export async function sfuCloseAllRooms(
   s: SfuServer,
+  opts: { prefix: string },
   fetchImpl: typeof fetch = huddleFetch,
   timeoutMs = 5000
 ): Promise<number> {
+  if (!opts?.prefix || !opts.prefix.startsWith('nvr-o'))
+    throw new Error('A room prefix is required')
   const list = { room: '', roomJoin: false, canPublish: false, canSubscribe: false, roomList: true }
   const res = await twirp(s, 'ListRooms', {}, list, fetchImpl, timeoutMs)
   if (!res.ok) throw new Error(`ListRooms: HTTP ${res.status}`)
   const body = (await res.json().catch(() => ({}))) as { rooms?: Array<{ name?: unknown }> }
   let closed = 0
   for (const r of body.rooms ?? []) {
-    if (typeof r?.name !== 'string' || !r.name) continue
+    if (typeof r?.name !== 'string' || !r.name.startsWith(opts.prefix)) continue
     await sfuDeleteRoom(s, r.name, fetchImpl, timeoutMs)
     closed++
   }

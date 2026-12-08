@@ -12,7 +12,7 @@ import {
   huddlePeers,
   huddleSession
 } from '../../services/huddle.js'
-import { sfuServerFor } from '../../services/huddle-outside.js'
+import { outsideRoomTag, sfuServerFor } from '../../services/huddle-outside.js'
 import { answerRing } from '../../services/huddle-ring.js'
 import {
   createSeatOps,
@@ -302,7 +302,8 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
         session: d.session,
         userId: String(user.id),
         seat,
-        name: d.me.name
+        name: d.me.name,
+        tag: outsideRoomTag()
       })
     })
   })

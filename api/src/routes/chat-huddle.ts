@@ -9,6 +9,7 @@ import {
   huddleCloudMode,
   iceProbeAllowed
 } from '../services/huddle-destinations.js'
+import { outsideRoomTag } from '../services/huddle-outside.js'
 import { defaultSessionStore, type SessionRedis } from '../services/huddle-sessions.js'
 import {
   bustHuddleSettingsCache,
@@ -22,7 +23,7 @@ import {
   outsideSfuServer,
   saveHuddleSettings
 } from '../services/huddle-settings.js'
-import { sfuCloseAllRooms } from '../services/huddle-sfu.js'
+import { outsideRoomPrefix, sfuCloseAllRooms } from '../services/huddle-sfu.js'
 import {
   huddleProbeStatus,
   type ProbeRedis,
@@ -145,7 +146,7 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
         now.livekit_api_key !== was.livekit_api_key ||
         now.livekit_api_secret !== was.livekit_api_secret)
     ) {
-      void sfuCloseAllRooms(was).catch((err) =>
+      void sfuCloseAllRooms(was, { prefix: outsideRoomPrefix(outsideRoomTag()) }).catch((err) =>
         req.log.warn({ err }, 'huddle: closing calls on the old outside media server failed')
       )
     }

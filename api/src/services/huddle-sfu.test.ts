@@ -7,6 +7,8 @@ import {
   mintLiveKitToken,
   mintOutsideJoinToken,
   OUTSIDE_SFU_TOKEN_TTL_S,
+  outsideRoomPrefix,
+  outsideSfuRoomName,
   probeLiveKit,
   SFU_TOKEN_TTL_S,
   sfuCloseAllRooms,
@@ -258,6 +260,7 @@ describe('mintOutsideJoinToken', () => {
       userId: 'U1',
       seat: 'partner:abc',
       name: 'Ann',
+      tag: 'abc123',
       now: 1_000_000
     })
     const c = verifyLiveKitToken(r.token, 'sec', 1_000_000)!
@@ -266,7 +269,7 @@ describe('mintOutsideJoinToken', () => {
     expect(OUTSIDE_SFU_TOKEN_TTL_S).toBe(120)
     expect(c.iss).toBe('k')
     expect(c.video).toEqual({
-      room: sfuRoomName(null, 'ch:out-0123456789ab', 'S'),
+      room: outsideSfuRoomName('abc123', null, 'ch:out-0123456789ab', 'S'),
       roomJoin: true,
       canPublish: true,
       canSubscribe: true,
@@ -275,7 +278,7 @@ describe('mintOutsideJoinToken', () => {
     })
     expect(r).toMatchObject({
       url: 'wss://m',
-      room: sfuRoomName(null, 'ch:out-0123456789ab', 'S'),
+      room: outsideSfuRoomName('abc123', null, 'ch:out-0123456789ab', 'S'),
       identity: 'U1#partner:abc',
       ttl_s: 120,
       relay_only: true
@@ -291,7 +294,8 @@ describe('mintOutsideJoinToken', () => {
       session: 'S',
       userId: 'U1',
       seat: 'sock1',
-      name: null
+      name: null,
+      tag: 'abc123'
     })
     const v = decode(r.token).claims.video
     expect(v.roomAdmin).toBeUndefined()
@@ -302,27 +306,38 @@ describe('mintOutsideJoinToken', () => {
 })
 
 describe('sfuCloseAllRooms (outside media server cleared or changed)', () => {
-  it('lists the rooms and deletes each one with the given credentials', async () => {
+  it("deletes only this instance's rooms (another environment may share the server)", async () => {
     const calls: Array<{ url: string; body: string }> = []
+    const mine = outsideSfuRoomName('aaaa', null, 'ch:out-0123456789ab', 'S1')
+    const mine2 = outsideSfuRoomName('aaaa', 't2', 'ch:out-0123456789ab', 'S2')
+    const theirs = outsideSfuRoomName('bbbb', null, 'ch:out-0123456789ab', 'S1')
     const fetchImpl = (async (url: string, init: RequestInit) => {
       calls.push({ url, body: String(init.body) })
       if (url.endsWith('/ListRooms'))
-        return new Response(JSON.stringify({ rooms: [{ name: 'nvr-a' }, { name: 'nvr-b' }, {}] }))
+        return new Response(
+          JSON.stringify({
+            rooms: [{ name: mine }, { name: theirs }, { name: 'nvr-x' }, {}, { name: mine2 }]
+          })
+        )
       return new Response('{}')
     }) as unknown as typeof fetch
     const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
-    expect(await sfuCloseAllRooms(s, fetchImpl)).toBe(2)
-    expect(calls.map((c) => c.url.split('/').pop())).toEqual([
-      'ListRooms',
-      'DeleteRoom',
-      'DeleteRoom'
-    ])
-    expect(calls.slice(1).map((c) => JSON.parse(c.body).room)).toEqual(['nvr-a', 'nvr-b'])
+    expect(await sfuCloseAllRooms(s, { prefix: outsideRoomPrefix('aaaa') }, fetchImpl)).toBe(2)
+    expect(calls.slice(1).map((c) => JSON.parse(c.body).room)).toEqual([mine, mine2])
+    expect(mine.startsWith('nvr-oaaaa-')).toBe(true)
+  })
+
+  it('refuses to run without a prefix (never every room on a server)', async () => {
+    const fetchImpl = (async () => new Response('{}')) as unknown as typeof fetch
+    const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
+    await expect(sfuCloseAllRooms(s, { prefix: '' }, fetchImpl)).rejects.toThrow(/prefix/)
   })
 
   it('throws when the list fails', async () => {
     const fetchImpl = (async () => new Response('', { status: 401 })) as unknown as typeof fetch
     const s = { livekit_url: 'wss://v.example', livekit_api_key: 'k', livekit_api_secret: 'sec' }
-    await expect(sfuCloseAllRooms(s, fetchImpl)).rejects.toThrow('ListRooms: HTTP 401')
+    await expect(
+      sfuCloseAllRooms(s, { prefix: outsideRoomPrefix('aaaa') }, fetchImpl)
+    ).rejects.toThrow('ListRooms: HTTP 401')
   })
 })

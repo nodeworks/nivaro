@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
   saved: [] as unknown[],
   closed: [] as unknown[],
+  prefixes: [] as string[],
   probed: [] as unknown[],
   rooms: new Set<string>(),
   admin: true,
@@ -61,8 +62,9 @@ vi.mock('../../../services/huddle-settings.js', async (orig) => {
 })
 vi.mock('../../../services/huddle-sfu.js', async (orig) => ({
   ...(await orig<typeof import('../../../services/huddle-sfu.js')>()),
-  sfuCloseAllRooms: vi.fn(async (s: unknown) => {
+  sfuCloseAllRooms: vi.fn(async (s: unknown, opts: { prefix: string }) => {
     h.closed.push(s)
+    h.prefixes.push(opts.prefix)
     return 0
   }),
   probeLiveKit: vi.fn(async (s: unknown) => {
@@ -111,6 +113,7 @@ beforeEach(async () => {
   h.settings = {}
   h.saved.length = 0
   h.closed.length = 0
+  h.prefixes.length = 0
   h.probed.length = 0
   h.rooms = new Set([OUT])
   h.admin = true
@@ -209,8 +212,11 @@ describe('admin settings', () => {
     expect(h.closed).toEqual([
       { livekit_url: 'wss://vendors.example', livekit_api_key: 'ok', livekit_api_secret: 'os' }
     ])
+    // only this instance's rooms: never every room on a shared vendor media server
+    expect(h.prefixes).toEqual([expect.stringMatching(/^nvr-o[0-9a-f]{10}-$/)])
     // an unrelated save closes nothing
     h.closed.length = 0
+    h.prefixes.length = 0
     h.settings = { ...internal, ...outsideSrv }
     await app.inject({
       method: 'PATCH',

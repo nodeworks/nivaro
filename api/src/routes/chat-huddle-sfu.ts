@@ -13,7 +13,11 @@ import {
   staleEvictorFor
 } from '../services/huddle.js'
 import { huddleCloudMode, platformDestinations } from '../services/huddle-destinations.js'
-import { isOutsideRoom, OUTSIDE_MEDIA_OFF_ERROR } from '../services/huddle-outside.js'
+import {
+  isOutsideRoom,
+  OUTSIDE_MEDIA_OFF_ERROR,
+  outsideRoomTag
+} from '../services/huddle-outside.js'
 import { getHuddleSettings, outsideSfuServer, sfuConfigured } from '../services/huddle-settings.js'
 import {
   mintJoinToken,
@@ -96,7 +100,8 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
           session: d.session,
           userId: String(user.id),
           seat: socket,
-          name: d.me.name
+          name: d.me.name,
+          tag: outsideRoomTag()
         })
       })
     }

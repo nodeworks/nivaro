@@ -1,6 +1,9 @@
+import { createHmac } from 'node:crypto'
+import { config } from '../config.js'
 import { OUTSIDE_ROOM_RE, outsideRoomOf } from './chat-outside.js'
 import { type HuddleSettings, outsideSfuServer, sfuConfigured } from './huddle-settings.js'
 import type { SfuServer } from './huddle-sfu.js'
+import { instanceKey } from './instance-key.js'
 
 /**
  * Huddles in outside rooms (vendor chat part 2, Task 4). A room shared with an outside
@@ -9,6 +12,19 @@ import type { SfuServer } from './huddle-sfu.js'
  * (a vendor's browser must not learn a staff member's network address) and never the internal
  * LiveKit or TURN. Not configured = no calls with vendors (`outside-media-off`).
  */
+
+/**
+ * This instance's tag in the LiveKit room names of outside huddles (huddle-sfu.ts
+ * outsideSfuRoomName): a keyed hash of the deployment's own SESSION_SECRET and instance key, so
+ * two environments sharing one vendor media server never name — or close — each other's rooms,
+ * and the tag says nothing about either.
+ */
+export function outsideRoomTag(): string {
+  return createHmac('sha256', String(config.SESSION_SECRET ?? ''))
+    .update(`outside-sfu\u0000${instanceKey()}`)
+    .digest('hex')
+    .slice(0, 10)
+}
 
 /** Calls with vendors refused: nothing set up (join reason, route copy). */
 export const OUTSIDE_MEDIA_OFF_ERROR = 'Calls with vendors are not set up on this instance'
