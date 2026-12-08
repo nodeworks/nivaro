@@ -36,8 +36,8 @@ export async function partnerHuddleRate(
   kind: 'call' | 'read' = 'call'
 ): Promise<null | 'RATE_LIMITED' | 'BUSY'> {
   if (!redis) return 'BUSY'
-  const who = `${tenant}:${String(userId).toLowerCase()}`
-  const key = kind === 'read' ? `nvr:phud-r:${who}` : `nvr:phud:${who}`
+  const user = String(userId).toLowerCase()
+  const key = kind === 'read' ? `nvr:phud-r:${tenant}:${user}` : `nvr:phud:${tenant}:${user}`
   const max = kind === 'read' ? PARTNER_HUDDLE_READ_MAX : PARTNER_HUDDLE_RATE_MAX
   try {
     const n = await redis.incr(key)
