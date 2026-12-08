@@ -15,6 +15,23 @@ const metric = (m: InsightMetric) =>
         ? `${Math.round(m.value)}%`
         : fmtCount(m.value)
 
+/** A day key (UTC "YYYY-MM-DD") in words: "Mon 7 Dec". */
+const dayWords = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC'
+  })
+/** Under a bar: weekday and date on a week ("Tue 1"), date and month on a month. */
+const dayShort = (day: string, month: boolean) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString(
+    undefined,
+    month
+      ? { day: 'numeric', month: 'short', timeZone: 'UTC' }
+      : { weekday: 'short', day: 'numeric', timeZone: 'UTC' }
+  )
+
 /** The company's own Team insights page, read-only: exactly what its people see. */
 export function OrgViewTab({ workspaceId, org }: { workspaceId: string; org: string }) {
   const client = useNivaroClient()
@@ -38,6 +55,9 @@ export function OrgViewTab({ workspaceId, org }: { workspaceId: string; org: str
     ...d.extra.map((m) => ({ key: m.key, label: m.label, value: metric(m) }))
   ]
   const busiest = Math.max(1, ...d.activity_by_day.map((x) => x.count))
+  const acted = d.activity.reduce((n, a) => n + a.count, 0)
+  // Every few days on a long window, every day on a week (a rolling week touches 8 calendar days).
+  const labelEvery = d.activity_by_day.length > 10 ? 7 : 1
   return (
     <div className='grid gap-4'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -70,22 +90,42 @@ export function OrgViewTab({ workspaceId, org }: { workspaceId: string; org: str
           </div>
         ))}
       </dl>
+      {sessions === 0 && views === 0 && acted > 0 && (
+        <p className='-mt-2 text-[12px] text-slate-500 dark:text-muted-foreground'>
+          Sessions and page views come from the portal’s own page reports, and none arrived in this
+          period. The activity below is counted on the server.
+        </p>
+      )}
       <div className='grid gap-4 lg:grid-cols-2'>
         <Section title='Activity'>
           {d.activity.length === 0 ? (
             <Quiet>No activity in this period.</Quiet>
           ) : (
             <>
-              <div className='mb-3 flex h-16 items-end gap-[3px]' aria-hidden='true'>
-                {d.activity_by_day.map((x) => (
-                  <span
-                    key={x.day}
-                    className='min-w-[3px] flex-1 rounded-sm bg-nvr-cyan/70'
-                    style={{ height: `${Math.max(4, (100 * x.count) / busiest)}%` }}
-                    data-tip={`${x.day}: ${x.count}`}
-                  />
+              <ol className='mb-3 flex items-end gap-[3px]' aria-label='Actions per day'>
+                {d.activity_by_day.map((x, i) => (
+                  <li key={x.day} className='flex min-w-[3px] flex-1 flex-col items-stretch gap-1'>
+                    <span className='sr-only'>
+                      {dayWords(x.day)}: {fmtCount(x.count)}
+                    </span>
+                    <span aria-hidden='true' className='flex h-16 items-end'>
+                      <span
+                        className='w-full rounded-sm bg-nvr-cyan/70'
+                        style={{ height: `${Math.max(4, (100 * x.count) / busiest)}%` }}
+                        data-tip={`${dayWords(x.day)}: ${fmtCount(x.count)}`}
+                      />
+                    </span>
+                    <span
+                      aria-hidden='true'
+                      className='h-3 truncate text-center text-[10px] leading-3 text-slate-500 dark:text-muted-foreground'
+                    >
+                      {(d.activity_by_day.length - 1 - i) % labelEvery === 0
+                        ? dayShort(x.day, labelEvery > 1)
+                        : ''}
+                    </span>
+                  </li>
                 ))}
-              </div>
+              </ol>
               <ul className='grid gap-1 text-[12px]'>
                 {d.activity.map((a) => (
                   <li key={a.action} className='flex justify-between gap-2'>
@@ -103,9 +143,11 @@ export function OrgViewTab({ workspaceId, org }: { workspaceId: string; org: str
         </Section>
         <Section title='Page speed'>
           <p className='mb-2 text-[12px] text-slate-700 dark:text-foreground'>
-            Pages load in {fmtMs(d.speed.load_p75_ms)} for most visits (3 in 4).
+            {d.speed.load_p75_ms == null
+              ? 'No page timings arrived in this period.'
+              : `Pages load in ${fmtMs(d.speed.load_p75_ms)} for most visits (3 in 4).`}
           </p>
-          {d.speed.slowest.length === 0 ? (
+          {d.speed.load_p75_ms == null ? null : d.speed.slowest.length === 0 ? (
             <Quiet>Not enough visits to name slow pages.</Quiet>
           ) : (
             <ul className='grid gap-1 text-[12px]'>

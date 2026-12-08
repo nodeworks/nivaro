@@ -102,6 +102,8 @@ export interface OrgInsightsAnswer {
     last_active: string | null
     sessions: number
     page_views: number
+    /** Administrators only (older APIs: absent). */
+    email?: string | null
   }>
   activity: Array<{ action: string; count: number }>
   activity_by_day: Array<{ day: string; count: number }>

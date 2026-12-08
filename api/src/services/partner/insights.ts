@@ -43,6 +43,8 @@ export type OrgInsights = {
     last_active: string | null
     sessions: number
     page_views: number
+    /** Only for administrators (`opts.emails`): tells same-named people apart. */
+    email?: string | null
   }>
   activity: Array<{ action: string; count: number }>
   activity_by_day: Array<{ day: string; count: number }>
@@ -213,8 +215,13 @@ async function lastKnownActivity(
   return { seen, acted }
 }
 
-/** The organisation's Team insights over the last `days`. */
-export async function orgInsights(orgId: string, days: 7 | 30): Promise<OrgInsights> {
+/** The organisation's Team insights over the last `days`; `emails` (administrators only) adds
+ *  each person's address. */
+export async function orgInsights(
+  orgId: string,
+  days: 7 | 30,
+  opts: { emails?: boolean } = {}
+): Promise<OrgInsights> {
   const to = new Date()
   const from = new Date(to.getTime() - days * 86_400_000)
   const org = await orgRow(orgId)
@@ -392,7 +399,8 @@ export async function orgInsights(orgId: string, days: 7 | 30): Promise<OrgInsig
           lastKnown.acted.get(id)
         ),
         sessions: u?.sessions ?? 0,
-        page_views: u?.views ?? 0
+        page_views: u?.views ?? 0,
+        ...(opts.emails ? { email: m.email == null ? null : String(m.email) } : {})
       }
     }),
     activity: byAction

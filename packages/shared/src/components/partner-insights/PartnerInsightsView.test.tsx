@@ -66,12 +66,24 @@ const orgView = {
       presence: 'online',
       last_active: new Date().toISOString(),
       sessions: 3,
-      page_views: 9
+      page_views: 9,
+      email: 'ann@acme.example'
+    },
+    {
+      user_id: 'aaaaaaaa-0000-4000-8000-000000000002',
+      name: 'Ann Acme',
+      status: 'active',
+      is_org_admin: false,
+      presence: 'offline',
+      last_active: null,
+      sessions: 0,
+      page_views: 0,
+      email: 'ann.two@acme.example'
     }
   ],
   activity: [{ action: 'partner_read', count: 4 }],
   activity_by_day: [{ day: '2026-12-07', count: 4 }],
-  speed: { load_p75_ms: 1200, slowest: [] },
+  speed: { load_p75_ms: null, slowest: [] },
   crashes: [],
   extra: [{ key: 'bids_worked', label: 'Bids worked', value: 5, unit: 'count' }]
 }
@@ -188,7 +200,7 @@ async function settle() {
   for (let i = 0; i < 15; i++) await act(async () => new Promise((r) => setTimeout(r, 0)))
 }
 
-async function mount(fail?: string) {
+async function mount(fail?: string, extra: { showTitle?: boolean } = {}) {
   const client = fakeClient(fail)
   const host = document.createElement('div')
   document.body.append(host)
@@ -203,6 +215,7 @@ async function mount(fail?: string) {
             title='Vendor insights'
             replayHref={(id) => `/analytics/replays?recording=${id}`}
             crashHref={(id) => `/issues?view=crashes&issue=${id}`}
+            {...extra}
           />
         </NivaroProvider>
       </QueryClientProvider>
@@ -283,5 +296,30 @@ describe('PartnerInsightsView', () => {
       expect(el.className).toContain('text-background')
       expect(el.className).not.toMatch(/bg-slate-900|text-white/)
     }
+  })
+
+  it('a host with its own page header hides the heading, keeps the tab list named', async () => {
+    const { host } = await mount(undefined, { showTitle: false })
+    expect(host.querySelector('h2')).toBeNull()
+    expect(host.querySelector('[role="tablist"]')?.getAttribute('aria-label')).toBe(
+      'Vendor insights'
+    )
+  })
+
+  it('same-named people show their address; a period with no timings says so in words', async () => {
+    const { host } = await mount()
+    await click(host.querySelector(`[data-pi-org="${ORG_A}"] button`))
+    const emails = [...host.querySelectorAll('[data-pi-person-email]')].map((e) => e.textContent)
+    expect(emails).toEqual(['ann@acme.example', 'ann.two@acme.example'])
+    await click(tab(host, 'What the company sees'))
+    expect(host.textContent).toContain('No page timings arrived in this period.')
+    expect(host.textContent).not.toMatch(/load in —/)
+  })
+
+  it('one period toggle covers both sessions and crashes, in words', async () => {
+    const { host } = await mount()
+    await click(tab(host, 'Sessions & crashes'))
+    expect(host.querySelectorAll('fieldset[aria-label="Period"]')).toHaveLength(1)
+    expect(host.textContent).toContain('No crashes in the last 7 days.')
   })
 })

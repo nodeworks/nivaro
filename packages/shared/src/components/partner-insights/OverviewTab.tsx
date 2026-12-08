@@ -60,11 +60,11 @@ export function OverviewTab({
         <Table
           head={[
             'Company',
-            'Active people',
+            'People active',
             'Sessions',
             'Requests',
             'Slowest 5%',
-            'Errors',
+            'Failed requests',
             'Crashes',
             'Last active'
           ]}

@@ -100,7 +100,7 @@ export async function adminPartnerInsightsRoutes(app: FastifyInstance): Promise<
       const id = await workspaceOf(req)
       const org = await orgOf(req, id)
       const days = choice(q(req).days, [7, 30] as const, 7, 'Days')
-      return { data: await orgInsights(org, days) }
+      return { data: await orgInsights(org, days, { emails: true }) }
     })
   )
 

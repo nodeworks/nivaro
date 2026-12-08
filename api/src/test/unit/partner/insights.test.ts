@@ -180,6 +180,14 @@ describe('Team insights', () => {
     }
   })
 
+  it("a person's address is answered to administrators only", async () => {
+    const team = await insights.orgInsights(seed.ORG_A, 7)
+    expect(team.people.some((p) => 'email' in p)).toBe(false)
+    expect(JSON.stringify(team)).not.toContain('@acme.example')
+    const admin = await insights.orgInsights(seed.ORG_A, 7, { emails: true })
+    expect(admin.people.find((p) => p.user_id === seed.BOB)?.email).toBe('bob@acme.example')
+  })
+
   it('an unknown organisation is 404', async () => {
     await expect(
       insights.orgInsights('99999999-9999-4999-8999-999999999999', 7)
