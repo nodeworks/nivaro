@@ -13,6 +13,8 @@ import { appSettingAllowed } from './settings-allow.js'
  *                                         app seals them) — services/huddle-settings.ts
  *   everything else                       the nivaro_settings column of that name; a column this
  *                                         app does not have answers 409 SETTING_NOT_ON_THIS_APP
+ * The internal LiveKit address may never be the outside (vendor) one: 409
+ * OUTSIDE_MEDIA_SAME_SERVER, nothing written (review M-4).
  */
 
 export type SettingsApplyOutcome =
@@ -71,6 +73,21 @@ export async function applyHubSettings(
       continue
     }
     columns[key] = v === '' ? null : v
+  }
+  // Review M-4: the internal media server never becomes the vendor (outside) one — internal
+  // staff calls would silently move onto the public vendor server. Judged on the settings as
+  // they would be saved, before anything is written (as the admin's own save is).
+  if (Object.keys(huddle).length) {
+    const { bustHuddleSettingsCache, getHuddleSettings, mergeHuddlePatch, outsideSameServer } =
+      await import('../huddle-settings.js')
+    bustHuddleSettingsCache()
+    if (outsideSameServer(mergeHuddlePatch(await getHuddleSettings(), huddle)))
+      return refuse(
+        409,
+        'OUTSIDE_MEDIA_SAME_SERVER',
+        'Calls with vendors need their own media server, not the internal one',
+        Object.keys(HUDDLE).filter((key) => key in (raw as Record<string, unknown>))
+      )
   }
   if (Object.keys(columns).length) {
     const have = await k('nivaro_settings').columnInfo()
