@@ -150,7 +150,17 @@ export async function fetchTrail(
   const params: Record<string, unknown> = { org: opts.org, limit: opts.limit ?? 50 }
   if (opts.user) params.user = opts.user
   if (opts.before) params.before = opts.before
-  return (await client.request(get<{ data: TrailRow[] }>(`${base(ws)}/trail`, params))).data
+  const res = await client.request(
+    get<{ data: TrailRow[]; meta?: { next_before?: string | null } }>(`${base(ws)}/trail`, params)
+  )
+  // An older API answers rows only: a full page then means there may be more.
+  const next =
+    res.meta && 'next_before' in res.meta
+      ? (res.meta.next_before ?? null)
+      : res.data.length >= (opts.limit ?? 50)
+        ? (res.data[res.data.length - 1]?.at ?? null)
+        : null
+  return { rows: res.data, next }
 }
 
 export async function fetchSessions(

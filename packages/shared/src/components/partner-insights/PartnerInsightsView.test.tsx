@@ -141,7 +141,11 @@ function fakeClient(fail?: string) {
               summary: 'signed in with an emailed code',
               text: '{"method":"email"}'
             }
-          ]
+          ],
+          // A short page (the sign-in fold) that is not the end: the server says so.
+          meta: {
+            next_before: cmd._params?.before ? null : '2026-11-01T00:00:00.000Z'
+          }
         }
       if (p.endsWith('/insights/sessions'))
         return {
@@ -256,6 +260,14 @@ describe('PartnerInsightsView', () => {
     expect(trail.join(' ')).not.toMatch(/vendor_bids|\{"method"/)
     const trailCall = client.calls.find((c) => c._path.endsWith('/insights/trail'))
     expect(trailCall?._params).toMatchObject({ org: ORG_A, user: ANN })
+    // Two rows of a 50-row page, yet the server named where older rows start.
+    const older = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Load older')
+    await click(older)
+    const calls = client.calls.filter((c) => c._path.endsWith('/insights/trail'))
+    expect(calls.at(-1)?._params).toMatchObject({ before: '2026-11-01T00:00:00.000Z' })
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Load older')).toBe(
+      false
+    )
   })
 
   it('Online shows only partner rows', async () => {

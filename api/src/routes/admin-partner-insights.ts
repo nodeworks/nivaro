@@ -5,7 +5,7 @@ import {
   isOrgMember,
   partnerSessions,
   partnerTraffic,
-  partnerTrail,
+  partnerTrailPage,
   workspaceOrg,
   workspaceSummary
 } from '../services/partner/admin-insights.js'
@@ -140,7 +140,9 @@ export async function adminPartnerInsightsRoutes(app: FastifyInstance): Promise<
           throw bad('Limit must be a whole number from 1 to 200.')
         limit = n
       }
-      return { data: await partnerTrail(id, { org, user, before, limit }) }
+      const page = await partnerTrailPage(id, { org, user, before, limit })
+      // meta.next_before: where "Load older" starts; null = nothing older.
+      return { data: page.rows, meta: { next_before: page.next_before } }
     })
   )
 

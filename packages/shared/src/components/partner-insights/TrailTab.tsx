@@ -28,10 +28,10 @@ export function TrailTab({
         before: pageParam || undefined,
         limit: PAGE
       }),
-    getNextPageParam: (last: TrailRow[]) =>
-      last.length < PAGE ? undefined : (last[last.length - 1]?.at ?? undefined)
+    // The server says where the next page starts: a page the sign-in fold shortened is not the end.
+    getNextPageParam: (last: { next: string | null }) => last.next ?? undefined
   })
-  const rows = q.data?.pages.flat() ?? []
+  const rows: TrailRow[] = q.data?.pages.flatMap((p) => p.rows) ?? []
   return (
     <Section title={user ? "This person's trail" : 'Trail'}>
       {q.isError ? (

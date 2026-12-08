@@ -514,6 +514,19 @@ export async function partnerTrail(
   workspaceId: string,
   opts: { org: string; user?: string; before?: Date; limit: number }
 ): Promise<PartnerTrailRow[]> {
+  return (await partnerTrailPage(workspaceId, opts)).rows
+}
+
+/**
+ * One page of the trail plus where the next page starts (`next_before`, null = nothing older).
+ * Each source is read `limit` rows deep; a source that filled its read may hold older rows, so
+ * the page shows only rows down to the oldest row such a source returned, and the next page
+ * starts there even when the sign-in fold left this page short.
+ */
+export async function partnerTrailPage(
+  workspaceId: string,
+  opts: { org: string; user?: string; before?: Date; limit: number }
+): Promise<{ rows: PartnerTrailRow[]; next_before: string | null }> {
   const to = opts.before ?? new Date()
   const from = new Date(to.getTime() - TRAIL_DAYS * 86_400_000)
   const limit = Math.max(1, Math.min(LIST_CAP, Math.trunc(opts.limit) || 50))
@@ -574,8 +587,32 @@ export async function partnerTrail(
     }))
   ]
   // One sign-in is one row: the activity log's 'login' beside the partner 'sign_in' (which says
-  // how) of the same person within two minutes is dropped.
-  const signIns = raws.filter((r) => r.source === 'partner' && r.action === 'sign_in')
+  // how) of the same person within two minutes is dropped — a sign-in just above this page's
+  // start (shown on the page before) included.
+  const aboveQ = db('nivaro_partner_activity')
+    .where('org_id', opts.org)
+    .where('action', 'sign_in')
+    .where('created_at', '>=', to)
+    .where('created_at', '<', new Date(to.getTime() + SIGN_IN_FOLD_MS))
+    .select('created_at', 'user_id')
+  if (opts.user) aboveQ.where('user_id', opts.user)
+  const above = opts.before ? ((await aboveQ) as Array<Record<string, unknown>>) : []
+  const signIns = [
+    ...raws.filter((r) => r.source === 'partner' && r.action === 'sign_in'),
+    ...above.map((r) => ({
+      at: iso(r.created_at) ?? '',
+      user_id: r.user_id == null ? null : String(r.user_id)
+    }))
+  ]
+  // The oldest time this page can vouch for: a source that filled its read stops there.
+  const newestFirst = (a: { at: string }, b: { at: string }) =>
+    a.at < b.at ? 1 : a.at > b.at ? -1 : 0
+  const floors: string[] = []
+  if (partnerRows.length >= limit)
+    floors.push(raws.filter((r) => r.source === 'partner').sort(newestFirst)[limit - 1].at)
+  const acts = raws.filter((r) => r.source === 'activity')
+  if (acts.length >= limit) floors.push(acts.sort(newestFirst)[limit - 1].at)
+  const floor = floors.length ? (floors.sort().at(-1) ?? null) : null
   const folded = raws.filter(
     (r) =>
       !(
@@ -588,7 +625,11 @@ export async function partnerTrail(
         )
       )
   )
-  const picked = folded.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, limit)
+  const picked = folded
+    .filter((r) => floor == null || r.at >= floor)
+    .sort(newestFirst)
+    .slice(0, limit)
+  const next_before = picked.length === limit ? (picked[limit - 1]?.at ?? null) : floor
   const details = picked.map((r) => (r.source === 'partner' ? jsonObject(r.raw) : null))
   const memberIds = details.map((d) => (typeof d?.member === 'string' ? d.member : null))
   const names = await namesOf([...picked.map((r) => r.user_id), ...memberIds.filter(Boolean)])
@@ -620,7 +661,7 @@ export async function partnerTrail(
       text
     }
   })
-  return rows
+  return { rows, next_before }
 }
 
 /**

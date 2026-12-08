@@ -210,6 +210,42 @@ describe('admin partner insights', () => {
     expect(older.map((r) => r.action)).toEqual(['read'])
   })
 
+  it('a page the sign-in fold shortened still says where the next one starts', async () => {
+    const at = (min: number) => new Date(Date.now() - min * 60_000)
+    await d('nivaro_partner_activity').insert({
+      org_id: seed.ORG_A,
+      user_id: seed.ANN,
+      action: 'sign_in',
+      detail: JSON.stringify({ method: 'email' }),
+      created_at: at(1)
+    })
+    // Three activity-log logins of that one sign-in; with a page of 2 the third sits on page 2.
+    await d('nivaro_activity').insert(
+      [1.01, 1.02, 1.03].map((m) => ({ action: 'login', user: seed.ANN, timestamp: at(m) }))
+    )
+    try {
+      const opts = { org: seed.ORG_A, user: seed.ANN, limit: 2 }
+      const one = await insights.partnerTrailPage(seed.WS, opts)
+      expect(one.rows.map((r) => r.action)).toEqual(['sign_in'])
+      expect(one.next_before).not.toBeNull()
+      const said: string[] = one.rows.map((r) => r.summary)
+      let next = one.next_before
+      for (let i = 0; next && i < 5; i++) {
+        const page = await insights.partnerTrailPage(seed.WS, { ...opts, before: new Date(next) })
+        said.push(...page.rows.map((r) => r.summary))
+        next = page.next_before
+      }
+      // One sign-in (the login on page 2 folds into the sign-in above the seam), then the older
+      // 'update' the short page used to hide.
+      expect(said.filter((w) => /sign/.test(w))).toHaveLength(1)
+      expect(said).toContain('changed Quote #7')
+      expect(next).toBeNull()
+    } finally {
+      await d('nivaro_partner_activity').where({ action: 'sign_in', user_id: seed.ANN }).delete()
+      await d('nivaro_activity').where({ action: 'login', user: seed.ANN }).delete()
+    }
+  })
+
   it('sessions lists one row per session and the organisation crashes only', async () => {
     const a = await insights.partnerSessions(seed.WS, { org: seed.ORG_A, days: 1 })
     expect(a.replays.map((r) => [r.user_name, r.clip])).toEqual([['Ann Acme', false]])
