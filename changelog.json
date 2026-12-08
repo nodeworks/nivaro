@@ -1,10 +1,112 @@
 {
-  "generated_at": "2026-12-08T14:02:12.996Z",
+  "generated_at": "2026-12-08T15:55:54.388Z",
   "releases": [
+    {
+      "version": "0.3.260",
+      "tag": "v0.3.260",
+      "date": "2026-12-08T10:55:34-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "partner-insights",
+              "text": "last active never reads the heartbeat",
+              "hash": "893f3e127"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner-insights",
+              "text": "positioned parent for the chart's screen-reader text",
+              "hash": "f75ff991a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner-trail",
+              "text": "a page the sign-in fold shortened is not the end",
+              "hash": "96fbe4676"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner-trail",
+              "text": "guard label registration, keep $ in record ids",
+              "hash": "fd7bfca68"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner-insights",
+              "text": "last active counts only this organisation's rows",
+              "hash": "239804fb6"
+            },
+            {
+              "section": "Fixed",
+              "scope": "admin",
+              "text": "Insights card on a partner workspace, vendor calls status",
+              "hash": "43232a034"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner-insights",
+              "text": "small staging-walk findings",
+              "hash": "5bff317b1"
+            },
+            {
+              "section": "Fixed",
+              "scope": "admin",
+              "text": "Settings fits a phone",
+              "hash": "d599a2992"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "admin trail reads as plain sentences",
+              "hash": "7fffd8232"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner-insights",
+              "text": "picked tab and period readable in efp-new dark",
+              "hash": "2cb2c4b98"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "insights last active falls back to known activity",
+              "hash": "cbef66317"
+            },
+            {
+              "section": "Fixed",
+              "scope": "profile",
+              "text": "hide \"Visible to partners\" where no partner workspace exists",
+              "hash": "4dd01b7b3"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": "partner-insights",
+              "text": "last active rule, trail next_before",
+              "hash": "fc954af59"
+            },
+            {
+              "section": "Documentation",
+              "scope": "partner-insights",
+              "text": "ctx.partners.registerTrailLabels",
+              "hash": "0941d1beb"
+            }
+          ]
+        }
+      ],
+      "count": 14
+    },
     {
       "version": "0.3.259",
       "tag": "v0.3.259",
-      "date": "2026-12-08T09:01:53-05:00",
+      "date": "2026-12-08T09:02:13-05:00",
       "sections": [
         {
           "label": "Added",
