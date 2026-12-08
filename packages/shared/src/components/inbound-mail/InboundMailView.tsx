@@ -527,25 +527,35 @@ function MessageTarget({
   return (
     <div className='min-w-0 space-y-1'>
       {/* Wide screens: the reason sits right after the chip (it moves under a long chip rather
-          than squeeze below 12rem); phone cards: under it. */}
-      <div className='flex flex-wrap items-start gap-x-2 gap-y-1'>
-        <ActionChip action={m.action} />
-        {href && !refused && (
-          <a href={href} className={cn('truncate leading-5', linkClass)}>
-            {m.action === 'chat' || m.action === 'would_chat' ? 'Open the chat' : 'Open the record'}
-          </a>
-        )}
-        {refused && m.refusal && (
-          <p
-            className={cn(
-              'min-w-0 grow basis-48 text-[12px] leading-5 max-md:basis-full',
-              TONE_TEXT[actionTone(m.action)]
-            )}
-            data-inbound-refusal=''
-          >
-            {m.refusal}
-          </p>
-        )}
+          than squeeze below 10rem); phone cards: under it. The email button stays beside the
+          first line, never wrapped onto a line of its own. */}
+      <div className='flex items-start gap-2'>
+        <div
+          className={cn(
+            'flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1',
+            refused && m.refusal && 'flex-1'
+          )}
+        >
+          <ActionChip action={m.action} />
+          {href && !refused && (
+            <a href={href} className={cn('truncate leading-5', linkClass)}>
+              {m.action === 'chat' || m.action === 'would_chat'
+                ? 'Open the chat'
+                : 'Open the record'}
+            </a>
+          )}
+          {refused && m.refusal && (
+            <p
+              className={cn(
+                'min-w-0 grow basis-40 text-[12px] leading-5 max-md:basis-full',
+                TONE_TEXT[actionTone(m.action)]
+              )}
+              data-inbound-refusal=''
+            >
+              {m.refusal}
+            </p>
+          )}
+        </div>
         {openEmail}
       </div>
       {((refused && href) || m.has_preview) && (

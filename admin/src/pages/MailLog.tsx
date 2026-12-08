@@ -97,6 +97,12 @@ const STATUS_HINT: Record<string, string> = {
   deferred: 'Deferred into the recipient’s daily digest'
 }
 
+/** What the mailbox heard back, said in the drawer under the recipient (fixed phrases only). */
+const DELIVERY_DETAIL_TONE: Record<string, string> = {
+  bounced: 'text-rose-700 dark:text-rose-400',
+  delayed: 'text-amber-700 dark:text-amber-400'
+}
+
 /** A filter chip group: wraps on wider screens, one sideways-scrolling row on a phone. */
 const CHIP_ROW =
   'flex items-center gap-1 sm:flex-wrap max-sm:w-full max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:[scrollbar-width:none]'
@@ -720,6 +726,20 @@ export default function MailLog() {
                   To {detail?.data.to} ·{' '}
                   {detail?.data.created_at && formatDateTime(detail.data.created_at)}
                 </p>
+                {detail?.data.status === 'sent' &&
+                  hasDeliveryStatus(detail.data.delivery_status) &&
+                  detail.data.delivery_detail && (
+                    <p
+                      className={cn(
+                        'mt-1 text-[12px] leading-snug',
+                        DELIVERY_DETAIL_TONE[detail.data.delivery_status ?? ''] ??
+                          'text-slate-600 dark:text-muted-foreground'
+                      )}
+                      data-mail-delivery-detail
+                    >
+                      {detail.data.delivery_detail}
+                    </p>
+                  )}
                 {detail?.data.resend_of != null && (
                   <div className='mt-1'>
                     <ResendOfLink of={detail.data.resend_of} onOpen={setOpenId} />
