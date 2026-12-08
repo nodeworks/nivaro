@@ -5,6 +5,8 @@ import {
   livekitHttpBase,
   mintJoinToken,
   mintLiveKitToken,
+  mintOutsideJoinToken,
+  OUTSIDE_SFU_TOKEN_TTL_S,
   probeLiveKit,
   SFU_TOKEN_TTL_S,
   sfuDeleteRoom,
@@ -239,5 +241,61 @@ describe('probeLiveKit', () => {
       ok: false,
       reason: 'bad-url'
     })
+  })
+})
+
+// Vendor chat part 2 (Task 2): calls in rooms shared with a vendor.
+describe('mintOutsideJoinToken', () => {
+  const server = { livekit_url: 'wss://m', livekit_api_key: 'k', livekit_api_secret: 'sec' }
+
+  it('mints a single-room, short, non-admin outside token', () => {
+    const r = mintOutsideJoinToken({
+      server,
+      tenant: null,
+      room: 'ch:out-0123456789ab',
+      session: 'S',
+      userId: 'U1',
+      seat: 'partner:abc',
+      name: 'Ann',
+      now: 1_000_000
+    })
+    const c = verifyLiveKitToken(r.token, 'sec', 1_000_000)!
+    expect(c).not.toBeNull()
+    expect(c.exp - c.nbf).toBe(120)
+    expect(OUTSIDE_SFU_TOKEN_TTL_S).toBe(120)
+    expect(c.iss).toBe('k')
+    expect(c.video).toEqual({
+      room: sfuRoomName(null, 'ch:out-0123456789ab', 'S'),
+      roomJoin: true,
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: false,
+      canPublishSources: ['microphone', 'camera', 'screen_share']
+    })
+    expect(r).toMatchObject({
+      url: 'wss://m',
+      room: sfuRoomName(null, 'ch:out-0123456789ab', 'S'),
+      identity: 'U1#partner:abc',
+      ttl_s: 120,
+      relay_only: true
+    })
+    expect(JSON.stringify(r)).not.toContain('sec"')
+  })
+
+  it('never carries an admin, list or record grant', () => {
+    const r = mintOutsideJoinToken({
+      server,
+      tenant: 't1',
+      room: 'ch:out-0123456789ab',
+      session: 'S',
+      userId: 'U1',
+      seat: 'sock1',
+      name: null
+    })
+    const v = decode(r.token).claims.video
+    expect(v.roomAdmin).toBeUndefined()
+    expect(v.roomList).toBeUndefined()
+    expect(v.roomRecord).toBeUndefined()
+    expect(decode(r.token).claims.name).toBeUndefined()
   })
 })

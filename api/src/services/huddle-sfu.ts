@@ -18,6 +18,8 @@ export type HuddleMode = 'mesh' | 'sfu'
 
 /** Lifetime of a minted token: long enough to connect, short enough to be useless later. */
 export const SFU_TOKEN_TTL_S = 300
+/** Outside rooms (vendor chat part 2): a join token is good for two minutes only. */
+export const OUTSIDE_SFU_TOKEN_TTL_S = 120
 
 /**
  * Which way media travels once `count` people are in the huddle. A huddle that
@@ -61,6 +63,8 @@ export interface LiveKitGrant {
   /** Data channel messages: never — chat stays in Nivaro where it is gated and logged. */
   canPublishData?: boolean
   roomList?: boolean
+  /** Which tracks the participant may publish (outside rooms: no other source). */
+  canPublishSources?: Array<'microphone' | 'camera' | 'screen_share'>
   /** Server-side only (evictions, room teardown); never in a browser's token. */
   roomAdmin?: boolean
 }
@@ -156,6 +160,58 @@ export function mintJoinToken(opts: {
     now: opts.now
   })
   return { token, room, identity, ttl_s: SFU_TOKEN_TTL_S }
+}
+
+/**
+ * The token for a huddle in an outside room (vendor chat part 2) — staff and vendors alike: one
+ * LiveKit room on the outside media server, two minutes, publish microphone/camera/screen only,
+ * no data channel and never an admin, list or record grant. The grant is spelled out here in full
+ * (no spread), so nothing added to another grant can leak into it. `seat` = the socket id (staff)
+ * or the partner seat (`partner:<uuid>`); the browser must connect relay only.
+ */
+export function mintOutsideJoinToken(opts: {
+  server: SfuServer
+  tenant: string | null
+  room: string
+  session: string
+  userId: string
+  seat: string
+  name: string | null
+  now?: number
+}): {
+  url: string
+  token: string
+  room: string
+  identity: string
+  ttl_s: number
+  relay_only: true
+} {
+  const room = sfuRoomName(opts.tenant, opts.room, opts.session)
+  const identity = sfuIdentity(opts.userId, opts.seat)
+  const token = mintLiveKitToken({
+    apiKey: opts.server.livekit_api_key,
+    apiSecret: opts.server.livekit_api_secret,
+    identity,
+    name: opts.name,
+    grant: {
+      room,
+      roomJoin: true,
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: false,
+      canPublishSources: ['microphone', 'camera', 'screen_share']
+    },
+    ttlS: OUTSIDE_SFU_TOKEN_TTL_S,
+    now: opts.now
+  })
+  return {
+    url: opts.server.livekit_url,
+    token,
+    room,
+    identity,
+    ttl_s: OUTSIDE_SFU_TOKEN_TTL_S,
+    relay_only: true
+  }
 }
 
 export interface SfuTokenInput {
