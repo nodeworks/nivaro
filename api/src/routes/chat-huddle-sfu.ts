@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify'
+import type { Server } from 'socket.io'
 import { authenticate, requireAdmin } from '../middleware/authenticate.js'
 import { canSeeRoom } from '../services/chat.js'
 import { outsideReadOnlyFor } from '../services/chat-outside-rules.js'
@@ -18,7 +19,7 @@ import {
   OUTSIDE_MEDIA_OFF_ERROR,
   outsideRoomTag
 } from '../services/huddle-outside.js'
-import { outsideRoomNameFor } from '../services/huddle-outside-rooms.js'
+import { outsideTokenRoom } from '../services/huddle-seat.js'
 import { getHuddleSettings, outsideSfuServer, sfuConfigured } from '../services/huddle-settings.js'
 import {
   mintJoinToken,
@@ -26,7 +27,8 @@ import {
   probeLiveKit,
   sfuTokenDecision
 } from '../services/huddle-sfu.js'
-import { currentTenantKey } from '../services/tenant-rooms.js'
+import { getIo } from '../services/io-holder.js'
+import { currentTenantKey, tenantScopedRoom } from '../services/tenant-rooms.js'
 
 /**
  * Large huddles (#2859) over REST — registered under /chat/huddle next to the
@@ -104,20 +106,33 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     })
     if (!d.ok) return reply.code(d.status).send({ error: d.error })
     if (outsideServer) {
-      // The call's full LiveKit room name is recorded before any token names it (fail closed: a
-      // room this deployment could not track is never handed out).
-      let roomName: string
-      try {
-        roomName = await outsideRoomNameFor(redis, tenant, room, d.session)
-      } catch {
+      // A token names only the call's RECORDED room; a live call with no record is moved to a
+      // fresh, recorded room first (never a guess); nothing recorded = no token (fail closed).
+      const live = (getIo() ?? (app as { io?: unknown }).io) as Pick<Server, 'to'> | undefined
+      const io = {
+        to: (r: string) => (live ? live.to(r) : { emit: () => true })
+      } as unknown as Pick<Server, 'to'>
+      const target = await outsideTokenRoom(
+        io,
+        {
+          scopedRoom: async (r) => tenantScopedRoom(r),
+          scopedRoomNow: (r) => tenantScopedRoom(r),
+          tenantNow: () => tenant
+        },
+        defaultHuddleDeps(app),
+        room,
+        d.session
+      ).catch(() => null)
+      if (!target) {
         return reply.code(503).send({ error: 'The huddle service is unavailable right now' })
       }
+      const roomName = target.name
       return reply.send({
         data: mintOutsideJoinToken({
           server: outsideServer,
           tenant,
           room,
-          session: d.session,
+          session: target.session,
           userId: String(user.id),
           seat: socket,
           name: d.me.name,

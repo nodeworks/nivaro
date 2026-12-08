@@ -501,6 +501,23 @@ describe('partner huddle doorway', () => {
     }
   })
 
+  it('a token for a live call with no room record moves the call instead of guessing', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
+    await post('/join', { room: r, relay: true })
+    const b = (await post('/join', { room: r, relay: true }, fx.USER_A3)).json().data.self as string
+    const tokenFor = () =>
+      get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(b)}&relay=1`, fx.USER_A3)
+    const before = (await tokenFor()).json().data.room as string
+    redis.store.delete('nvr:huddle:-:outside-rooms')
+    sfu.deleted.length = 0
+    const res = await tokenFor()
+    expect(res.statusCode).toBe(200)
+    expect(res.json().data.room).not.toBe(before)
+    expect(sfu.deleted.map((x) => x[1])).toContain(before)
+    // …and the new room is recorded: the next token names it again.
+    expect((await tokenFor()).json().data.room).toBe(res.json().data.room)
+  })
+
   it('evicts on the next ping once access is lost', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
     const seat = (await post('/join', { room: r, relay: true })).json().data.self as string

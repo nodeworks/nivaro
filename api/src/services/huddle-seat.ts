@@ -160,6 +160,30 @@ export async function rotateOutsideCall(
   return next
 }
 
+/**
+ * The recorded room a token for `room`'s call may name (security review: never a guess). The
+ * call's recorded room when it has one; a live call with NO record (lost, expired) is moved to a
+ * fresh, recorded room first (every name it could have is closed) and the token names that.
+ * null = no call or the new room could not be recorded (the caller refuses the token).
+ */
+export async function outsideTokenRoom(
+  io: Pick<Server, 'to'>,
+  scope: HuddleScope,
+  deps: HuddleDeps,
+  room: string,
+  session: string
+): Promise<{ session: string; name: string } | null> {
+  const { outsideRoomNamesOf, recordedRoomName } = await import('./huddle-outside-rooms.js')
+  const tenant = scope.tenantNow()
+  const rn = await outsideRoomNamesOf(deps.redis, tenant, room, session)
+  if (rn.recorded) return { session, name: rn.names[0] }
+  deps.warn({ room }, 'huddle: an outside call had no room record; moved to a fresh room')
+  const next = await rotateOutsideCall(io, scope, deps, room)
+  if (!next) return null
+  const name = await recordedRoomName(deps.redis, tenant, room, next)
+  return name ? { session: next, name } : null
+}
+
 export function createSeatOps(
   io: Pick<Server, 'to'>,
   scope: HuddleScope,

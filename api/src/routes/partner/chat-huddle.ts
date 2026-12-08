@@ -14,11 +14,11 @@ import {
   huddleSession
 } from '../../services/huddle.js'
 import { outsideRoomTag, sfuServerFor } from '../../services/huddle-outside.js'
-import { outsideRoomNameFor } from '../../services/huddle-outside-rooms.js'
 import { answerRing } from '../../services/huddle-ring.js'
 import {
   createSeatOps,
   type HuddleSeatOps,
+  outsideTokenRoom,
   type SeatStatePatch
 } from '../../services/huddle-seat.js'
 import { getHuddleSettings } from '../../services/huddle-settings.js'
@@ -131,9 +131,16 @@ async function visibleRoom(user: User, raw: unknown): Promise<string> {
 export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<void> {
   let deps: HuddleDeps | null = null
   let ops: HuddleSeatOps | null = null
+  let liveIo: Pick<Server, 'to'> | null = null
+  let liveScope: HuddleScope | null = null
   /** Built on the first call (the socket server and Redis are decorated by then). */
-  function seatOps(): { deps: HuddleDeps; ops: HuddleSeatOps } {
-    if (!deps || !ops) {
+  function seatOps(): {
+    deps: HuddleDeps
+    ops: HuddleSeatOps
+    io: Pick<Server, 'to'>
+    scope: HuddleScope
+  } {
+    if (!deps || !ops || !liveIo || !liveScope) {
       deps = fullHuddleDeps(app)
       // The socket server is resolved on EVERY emit (it may come up after the first call here);
       // nothing is pushed to staff only while there is none.
@@ -157,8 +164,10 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
         enterGroup: async () => undefined,
         leaveGroup: () => undefined
       })
+      liveIo = io
+      liveScope = scope
     }
-    return { deps, ops }
+    return { deps, ops, io: liveIo as Pick<Server, 'to'>, scope: liveScope as HuddleScope }
   }
 
   /** The caller's own seat in `room`, or NOT_FOUND (a guessed or someone else's seat). */
@@ -313,16 +322,18 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
       if (!s.enabled) return reply.code(409).send(huddleRefusedBody('off'))
       throw refuse('NOT_FOUND')
     }
-    // The call's full LiveKit room name is recorded before any token names it (fail closed).
-    const roomName = await outsideRoomNameFor(roster(), t, room, d.session).catch(() => {
-      throw refuse('BUSY')
-    })
+    // A token names only the call's RECORDED room; a live call with no record is moved to a
+    // fresh, recorded room first (never a guess); nothing recorded = no token (fail closed).
+    const { io, scope, deps: hd } = seatOps()
+    const target = await outsideTokenRoom(io, scope, hd, room, d.session).catch(() => null)
+    if (!target) throw refuse('BUSY')
+    const roomName = target.name
     return reply.send({
       data: mintOutsideJoinToken({
         server: picked.server,
         tenant: t,
         room,
-        session: d.session,
+        session: target.session,
         userId: String(user.id),
         seat,
         name: d.me.name,

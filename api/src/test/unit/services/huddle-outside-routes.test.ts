@@ -16,7 +16,8 @@ const h = vi.hoisted(() => ({
   rooms: new Set<string>(),
   admin: true,
   readOnly: false,
-  published: [] as Array<[string, string]>
+  published: [] as Array<[string, string]>,
+  noRecord: false
 }))
 vi.mock('../../../services/chat-outside-rules.js', async (orig) => ({
   ...(await orig<typeof import('../../../services/chat-outside-rules.js')>()),
@@ -76,7 +77,8 @@ vi.mock('../../../services/huddle-sfu.js', async (orig) => ({
 
 const { chatHuddleRoutes } = await import('../../../routes/chat-huddle.js')
 const { chatHuddleSfuRoutes } = await import('../../../routes/chat-huddle-sfu.js')
-const { verifyLiveKitToken } = await import('../../../services/huddle-sfu.js')
+const { outsideSfuRoomName, verifyLiveKitToken } = await import('../../../services/huddle-sfu.js')
+const { outsideRoomTag } = await import('../../../services/huddle-outside.js')
 
 const internal = {
   livekit_url: 'wss://inside.example',
@@ -94,7 +96,17 @@ function redisWithSeat() {
   const now = Date.now()
   const z = new Map([[`nvr:huddle:-:${OUT}`, new Map([['S1', now]])]])
   const hash = new Map([
-    [`nvr:huddle:-:${OUT}:m`, new Map([['S1', JSON.stringify({ user: 'U-STAFF', name: 'Sam' })]])]
+    [`nvr:huddle:-:${OUT}:m`, new Map([['S1', JSON.stringify({ user: 'U-STAFF', name: 'Sam' })]])],
+    // The call's room was recorded when it started (huddle-outside-rooms.ts).
+    [
+      'nvr:huddle:-:outside-rooms',
+      new Map([
+        [
+          outsideSfuRoomName(outsideRoomTag(), null, OUT, 'SESSION'),
+          JSON.stringify({ room: OUT, session: 'SESSION', at: Date.now() })
+        ]
+      ])
+    ]
   ])
   const str = new Map([
     [`nvr:huddle:-:${OUT}:mode`, 'sfu'],
@@ -103,7 +115,8 @@ function redisWithSeat() {
   return {
     zremrangebyscore: async () => 0,
     zrange: async (k: string) => [...(z.get(k)?.keys() ?? [])],
-    hgetall: async (k: string) => Object.fromEntries(hash.get(k) ?? []),
+    hgetall: async (k: string) =>
+      h.noRecord && k.endsWith(':outside-rooms') ? {} : Object.fromEntries(hash.get(k) ?? []),
     hdel: async () => 0,
     hset: async (k: string, f: string, v: string) => {
       const m = hash.get(k) ?? new Map<string, string>()
@@ -131,6 +144,7 @@ beforeEach(async () => {
   h.admin = true
   h.readOnly = false
   h.published.length = 0
+  h.noRecord = false
   vi.unstubAllEnvs()
   app = Fastify()
   app.decorate('redis', redisWithSeat() as never)
@@ -145,6 +159,14 @@ const token = () =>
   })
 
 describe('/sfu-token in an outside room', () => {
+  it('a live call with no room record and no way to move it: 503, never a guessed room', async () => {
+    h.settings = { ...internal, ...outsideSrv }
+    h.noRecord = true
+    const r = await token()
+    expect(r.statusCode).toBe(503)
+    expect(JSON.stringify(r.json())).not.toMatch(/token/)
+  })
+
   it('an old client (no relay=1) is refused update-needed; an internal room is unchanged', async () => {
     h.settings = { ...internal, ...outsideSrv }
     const r = await app.inject({
