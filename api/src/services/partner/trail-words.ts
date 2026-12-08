@@ -53,8 +53,9 @@ export function recordWords(collection: string | null, item: string | null): str
   return item ? `${noun} #${item}` : noun
 }
 
+// A function replacer: `$&`, `$1` … in a record id stay as written.
 const fill = (label: string, record: string | null) =>
-  label.replace(/\{record\}/g, record ?? 'a record')
+  label.replace(/\{record\}/g, () => record ?? 'a record')
 
 /** A stored detail / comment as an object when it is JSON, else null. */
 export function jsonObject(v: unknown): Record<string, unknown> | null {

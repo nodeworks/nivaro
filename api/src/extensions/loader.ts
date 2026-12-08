@@ -1550,7 +1550,13 @@ export function registrationMembers(
       registerTrailLabels: (labels) => {
         note('partners')
         if (!labels || typeof labels !== 'object') return
-        registerTrailLabels(extId, labels)
+        try {
+          registerTrailLabels(extId, labels)
+        } catch (err) {
+          // A label object that throws while read registers nothing; the extension keeps loading.
+          ctx.logger.warn({ err, extension: extId }, 'partners.registerTrailLabels skipped')
+          return
+        }
         own('partner_trail_labels', 'registerTrailLabels')
       }
     },

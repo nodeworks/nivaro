@@ -165,6 +165,37 @@ describe('registrationMembers', () => {
     }
   })
 
+  it('a trail label object that throws is logged and skipped, never thrown', () => {
+    const warned: unknown[] = []
+    const owned: string[] = []
+    const ctx = {
+      app: { cron: { schedule() {}, unschedule() {}, annotate() {} } } as never,
+      logger: {
+        info() {},
+        warn: (...a: unknown[]) => warned.push(a),
+        error() {},
+        debug() {}
+      } as never,
+      database: {} as never
+    }
+    const m = registrationMembers('t', ctx, {
+      note: () => {},
+      own: (kind) => owned.push(kind),
+      cronPrefix: 't:'
+    })
+    const hostile = new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new Error('boom')
+        }
+      }
+    )
+    expect(() => m.partners?.registerTrailLabels?.(hostile as never)).not.toThrow()
+    expect(warned).toHaveLength(1)
+    expect(owned).not.toContain('partner_trail_labels')
+  })
+
   it('the loader says it provides ctx.apps before any extension is imported', () => {
     expect(coreProvidesApps()).toBe(true)
   })
