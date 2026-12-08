@@ -180,9 +180,10 @@ beforeEach(() => {
 })
 
 describe('isOutsideRoom / sfuServerFor', () => {
-  it('reads only outside-shaped keys; a failed lookup counts as outside', async () => {
+  it('decides by key shape alone (fail closed): any outside-shaped key is outside', async () => {
     expect(await isOutsideRoom(OUT)).toBe(true)
-    expect(await isOutsideRoom('ch:out-bbbbbbbbbbbb')).toBe(false)
+    // Review M-5: an outside-shaped key whose row is missing is still outside (never mesh).
+    expect(await isOutsideRoom('ch:out-bbbbbbbbbbbb')).toBe(true)
     expect(await isOutsideRoom('ch:ops')).toBe(false)
     outsideRooms.fail = true
     expect(await isOutsideRoom(OUT)).toBe(true)

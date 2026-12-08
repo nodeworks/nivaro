@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { config } from '../config.js'
-import { OUTSIDE_ROOM_RE, outsideRoomOf } from './chat-outside.js'
+import { OUTSIDE_ROOM_RE } from './chat-outside.js'
 import { type HuddleSettings, outsideSfuServer, sfuConfigured } from './huddle-settings.js'
 import type { SfuServer } from './huddle-sfu.js'
 import { instanceKey } from './instance-key.js'
@@ -30,18 +30,14 @@ export function outsideRoomTag(): string {
 export const OUTSIDE_MEDIA_OFF_ERROR = 'Calls with vendors are not set up on this instance'
 
 /**
- * Whether `room` is an outside room. A key that is not outside-shaped is answered without a
- * read; a lookup that FAILS answers true, so the stricter rules apply (fail closed: an outside
- * room never falls back to mesh or the internal media server because a read broke).
+ * Whether `room` is an outside room — decided by the key's shape alone (review M-5): outside
+ * keys (`ch:out-<12 hex>`) are reserved (routes/chat.ts refuses them for any other channel), so
+ * every outside-shaped key takes the stricter rules even when its row is missing or the lookup
+ * fails. One answer for every caller (/ice, signal, seat, token): an outside room never falls
+ * back to mesh or the internal media server. Async for the callers that already await it.
  */
 export async function isOutsideRoom(room: string): Promise<boolean> {
-  const key = String(room ?? '')
-  if (!OUTSIDE_ROOM_RE.test(key)) return false
-  try {
-    return (await outsideRoomOf(key)) !== null
-  } catch {
-    return true
-  }
+  return OUTSIDE_ROOM_RE.test(String(room ?? ''))
 }
 
 /**
