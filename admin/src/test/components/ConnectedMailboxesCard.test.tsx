@@ -28,7 +28,8 @@ function status(allow: Over, over: Over = {}) {
       source: 'none',
       locked: false,
       env_name: 'MAILBOX_APP_ALLOWLIST',
-      env_ignored: false,
+      env_invalid: [],
+      env_no_valid: false,
       stored: [],
       unavailable: null,
       ...allow
@@ -72,6 +73,44 @@ describe('app-permission list', () => {
     expect(screen.queryByRole('button', { name: /Remove env@example.com/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Add to list' })).toBeNull()
     expect(screen.getByText(/applies again once the server setting is removed/)).toBeTruthy()
+  })
+
+  it('env set but naming no valid mailbox: app permission off, said plainly; partly valid names the skipped', async () => {
+    api.get.mockResolvedValue({
+      data: {
+        data: status({
+          list: [],
+          source: 'env',
+          locked: true,
+          env_no_valid: true,
+          env_invalid: ['*@example.com'],
+          stored: ['mine@example.com']
+        })
+      }
+    })
+    const first = renderCard()
+    expect(
+      (
+        await screen.findAllByText(
+          /MAILBOX_APP_ALLOWLIST is set but names no valid mailbox, so app permission is off — fix the server setting/
+        )
+      ).length
+    ).toBeGreaterThan(0)
+    expect(screen.queryByLabelText('Mailbox to list')).toBeNull()
+    first.unmount()
+    api.get.mockResolvedValue({
+      data: {
+        data: status({
+          list: ['env@example.com'],
+          source: 'env',
+          locked: true,
+          env_invalid: ['*@example.com']
+        })
+      }
+    })
+    renderCard()
+    expect(await screen.findByText(/Skipped in MAILBOX_APP_ALLOWLIST/)).toBeTruthy()
+    expect(screen.getByText('*@example.com')).toBeTruthy()
   })
 
   it('editable: refuses a wildcard inline, adds, removes, then saves with the base list', async () => {

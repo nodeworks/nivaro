@@ -33,7 +33,7 @@ export const connectedMailboxesDocs: DocSection = {
     { type: 'h2', id: 'connected-mailboxes-allowlist', text: 'The app-permission list' },
     {
       type: 'p',
-      text: 'Which mailboxes the app’s own permission may read is ONE list, decided in this order: the server’s `MAILBOX_APP_ALLOWLIST` (comma list; `MAILBOX_APP_ALLOWLIST_FILE` works too) when it names at least one address; else the list an administrator keeps in **Settings → Microsoft → Connected mailboxes → Mailboxes the app’s permission may read**; else nothing (app mode off). While the server setting is in use the card shows its list read-only with “Set by the server (MAILBOX_APP_ALLOWLIST)”, and a save is refused (409 ENV_OWNS_ALLOWLIST); the app’s own list is kept and applies again once the server setting is removed. A server setting that names no valid address is ignored, and the card says so.'
+      text: 'Which mailboxes the app’s own permission may read is ONE list, decided in this order: the server’s `MAILBOX_APP_ALLOWLIST` (comma list; `MAILBOX_APP_ALLOWLIST_FILE` works too) whenever it is set; else the list an administrator keeps in **Settings → Microsoft → Connected mailboxes → Mailboxes the app’s permission may read**; else nothing (app mode off). While the server setting is in use the card shows its list read-only with “Set by the server (MAILBOX_APP_ALLOWLIST)”, and a save is refused (409 ENV_OWNS_ALLOWLIST); the app’s own list is kept and applies again once the server setting is removed. Only the server setting’s valid entries count and the card names the others; a server setting that is set but names no valid mailbox turns app permission OFF (the app’s own list is not used) — fix the server setting.'
     },
     {
       type: 'ul',

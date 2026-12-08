@@ -43,8 +43,10 @@ type AllowlistState = {
   /** The server's env sets the list: shown read-only. */
   locked: boolean
   env_name: string
-  /** The env is set but names no valid address: ignored. */
-  env_ignored: boolean
+  /** Env entries that are not one plain address (skipped). */
+  env_invalid?: string[]
+  /** The env is set but names no valid address: app permission is off. */
+  env_no_valid?: boolean
   /** This app's own saved list (kept while the env wins). */
   stored: string[]
   /** App permission cannot be used here (shared deployment). */
@@ -629,11 +631,29 @@ function AppAllowlistEditor({
           ? 'Whoever runs the server decides this list. Change it there.'
           : 'Only these mailboxes may be read with the app’s own permission. Adding one widens what the app reads, so every change is logged and every administrator is told.'}
       </p>
-      {state.env_ignored && (
-        <p className='text-[11.5px] text-amber-800 dark:text-amber-200' data-allowlist-env-ignored>
-          The server’s {state.env_name} names no valid mailbox address, so it is ignored and this
-          list applies.
+      {state.env_no_valid ? (
+        <p
+          role='alert'
+          className='flex items-start gap-2 rounded-md bg-amber-50 px-2.5 py-2 text-[11.5px] text-amber-900 dark:bg-amber-400/10 dark:text-amber-100'
+          data-allowlist-env-no-valid
+        >
+          <ShieldAlert className='mt-px h-3.5 w-3.5 shrink-0' aria-hidden />
+          <span className='min-w-0 break-words'>
+            {state.env_name} is set but names no valid mailbox, so app permission is off — fix the
+            server setting.
+          </span>
         </p>
+      ) : (
+        (state.env_invalid?.length ?? 0) > 0 && (
+          <p
+            className='text-[11.5px] text-amber-800 dark:text-amber-200'
+            data-allowlist-env-invalid
+          >
+            Skipped in {state.env_name} (not one plain mailbox address):{' '}
+            <span className='break-all'>{state.env_invalid?.join(', ')}</span>. Fix the server
+            setting.
+          </p>
+        )
       )}
 
       {(state.locked ? state.list : list).length > 0 ? (
@@ -650,7 +670,7 @@ function AppAllowlistEditor({
             />
           ))}
         </ul>
-      ) : (
+      ) : state.env_no_valid ? null : (
         <p className='text-[11.5px] text-slate-500 dark:text-muted-foreground' data-allowlist-empty>
           No mailbox is listed, so the app’s own permission reads nothing.
         </p>
@@ -1016,11 +1036,13 @@ export function ConnectedMailboxesCard() {
               >
                 {allowState?.unavailable
                   ? allowState.unavailable
-                  : allowlist.length === 0
-                    ? 'No mailbox is listed for the app’s permission yet: list it above first.'
-                    : allowState?.locked
-                      ? `${trimmed.toLowerCase()} is not on the server’s list above. Ask whoever runs the server to add it.`
-                      : `${trimmed.toLowerCase()} is not on the list above: list it there first.`}
+                  : allowState?.env_no_valid
+                    ? `${allowState.env_name} is set but names no valid mailbox, so app permission is off — fix the server setting.`
+                    : allowlist.length === 0
+                      ? 'No mailbox is listed for the app’s permission yet: list it above first.'
+                      : allowState?.locked
+                        ? `${trimmed.toLowerCase()} is not on the server’s list above. Ask whoever runs the server to add it.`
+                        : `${trimmed.toLowerCase()} is not on the list above: list it there first.`}
               </p>
             )}
           {mode === 'app' && (

@@ -7,6 +7,7 @@ import {
   AllowlistError,
   allowlistEntry,
   appAllowlistState,
+  appModeRefusal,
   checkAllowlist,
   envAllowlist,
   resolveAllowlist,
@@ -107,21 +108,42 @@ describe('precedence', () => {
       source: 'env',
       locked: true,
       stored: ['stored@example.com'],
-      env_ignored: false,
+      // partly valid: only the valid entries count, the others are named for the card
+      env_invalid: ['*@example.com'],
+      env_no_valid: false,
       unavailable: null
     })
   })
 
-  it('an env naming no valid address is ignored (said so); the stored list counts', () => {
-    const s = resolveAllowlist(
-      ['stored@example.com'],
-      envAllowlist({
-        MAILBOX_APP_ALLOWLIST: '*@example.com'
-      }),
+  it('an env set but naming no valid address turns app mode OFF (the stored list never counts)', async () => {
+    for (const raw of ['*@example.com', ' not-an-address , *@x.com ', ','])
+      expect(
+        resolveAllowlist(['stored@example.com'], envAllowlist({ MAILBOX_APP_ALLOWLIST: raw }), {
+          shared: false,
+          cloud: false
+        }),
+        raw
+      ).toMatchObject({ list: [], source: 'env', locked: true, env_no_valid: true })
+    // a blank value is not set: the stored list applies
+    expect(
+      resolveAllowlist(['stored@example.com'], envAllowlist({ MAILBOX_APP_ALLOWLIST: '  ' }), {
+        shared: false,
+        cloud: false
+      })
+    ).toMatchObject({ list: ['stored@example.com'], source: 'setting', env_no_valid: false })
+    const off = resolveAllowlist(
+      ['portal@example.com'],
+      envAllowlist({ MAILBOX_APP_ALLOWLIST: '*@example.com' }),
       { shared: false, cloud: false }
     )
-    expect(s).toMatchObject({ list: ['stored@example.com'], source: 'setting', locked: false })
-    expect(s.env_ignored).toBe(true)
+    expect(appModeRefusal('portal@example.com', off)).toMatch(
+      /MAILBOX_APP_ALLOWLIST is set but names no valid mailbox, so app permission is off/
+    )
+    // and a save is still refused while the env is set at all
+    await saveAppAllowlist(db, ['portal@example.com'])
+    await expect(
+      saveAppAllowlist(db, ['x@example.com'], { env: { MAILBOX_APP_ALLOWLIST: '*@example.com' } })
+    ).rejects.toMatchObject({ code: 'ENV_OWNS_ALLOWLIST' })
   })
 
   it('nothing anywhere = app mode off; shared and cloud = unavailable whatever is listed', () => {

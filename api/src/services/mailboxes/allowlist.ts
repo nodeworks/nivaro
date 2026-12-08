@@ -8,8 +8,10 @@ import { type AppRegistration, cleanMailboxAddress } from './graph.js'
  * application access policy limits it, so Nivaro reads that way only the mailboxes on ONE list:
  *
  *   1. env MAILBOX_APP_ALLOWLIST (comma list; MAILBOX_APP_ALLOWLIST_FILE works like every X_FILE)
- *      when it names at least one mailbox address — the server owns the list then, and the card
- *      shows it read-only (a save answers 409 ENV_OWNS_ALLOWLIST);
+ *      whenever it is set (non-blank) — the server owns the list then, and the card shows it
+ *      read-only (a save answers 409 ENV_OWNS_ALLOWLIST). Only its valid entries count; the card
+ *      names the others. Set but naming NO valid address = app mode OFF, never the stored list
+ *      (this list is a security boundary: a broken server setting fails closed);
  *   2. else the `mailboxes.app_allowlist` key of THIS instance's `nivaro_settings_overrides` row,
  *      edited by an administrator on their own session in Settings → Microsoft → Connected
  *      mailboxes (routes/mailboxes.ts PUT /app-allowlist). Per instance: never promoted between
@@ -55,15 +57,24 @@ function validEntries(parts: unknown[]): string[] {
   return out
 }
 
-/** The env list: null when MAILBOX_APP_ALLOWLIST is unset or names no valid address (then the
- *  stored list applies); `set` = something non-blank is there. */
-export function envAllowlist(env: NodeJS.ProcessEnv = process.env): {
-  list: string[] | null
+export type EnvAllowlist = {
+  /** MAILBOX_APP_ALLOWLIST is set (non-blank): it owns the list, valid entries or not. */
   set: boolean
-} {
+  /** Its valid entries (lower-case, de-duplicated). */
+  list: string[]
+  /** Its non-blank entries that are not one plain address (skipped; clipped to 80 characters). */
+  invalid: string[]
+}
+
+/** The env list (pure). Blank entries (a trailing comma) are neither valid nor invalid. */
+export function envAllowlist(env: NodeJS.ProcessEnv = process.env): EnvAllowlist {
   const raw = String(env.MAILBOX_APP_ALLOWLIST ?? '')
-  const list = validEntries(raw.split(','))
-  return { list: list.length ? list : null, set: raw.trim() !== '' }
+  const parts = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+  const invalid = parts.filter((p) => !allowlistEntry(p)).map((p) => p.slice(0, 80))
+  return { set: raw.trim() !== '', list: validEntries(parts), invalid: invalid.slice(0, 20) }
 }
 
 export type AllowlistSource = 'env' | 'setting' | 'none'
@@ -75,8 +86,10 @@ export interface AppAllowlistState {
   /** The server's env owns the list: the card shows it read-only. */
   locked: boolean
   env_name: typeof ALLOWLIST_ENV
-  /** MAILBOX_APP_ALLOWLIST is set but names no valid address: ignored (the stored list counts). */
-  env_ignored: boolean
+  /** MAILBOX_APP_ALLOWLIST entries that are not one plain address: skipped (the card names them). */
+  env_invalid: string[]
+  /** MAILBOX_APP_ALLOWLIST is set but names no valid address: app mode is OFF (fail closed). */
+  env_no_valid: boolean
   /** What this instance's setting holds (kept while the env wins; used again once it is unset). */
   stored: string[]
   /** App mode cannot be used here at all (Hub shared deployment, Nivaro Cloud). */
@@ -121,12 +134,13 @@ export async function storedAllowlist(k: Knex): Promise<string[]> {
 /** Pure: env + stored + deployment → the state (exported for tests). */
 export function resolveAllowlist(
   stored: string[],
-  env: { list: string[] | null; set: boolean },
+  env: EnvAllowlist,
   opts: { shared: boolean; cloud: boolean }
 ): AppAllowlistState {
   const base = {
     env_name: ALLOWLIST_ENV,
-    env_ignored: env.set && !env.list,
+    env_invalid: env.set ? env.invalid : [],
+    env_no_valid: env.set && env.list.length === 0,
     stored
   } as const
   if (opts.cloud || opts.shared)
@@ -139,7 +153,8 @@ export function resolveAllowlist(
         ? 'App permission is not available in Nivaro Cloud.'
         : 'App permission is not available on a shared deployment: one app’s permission would read mail for every app on it.'
     }
-  if (env.list) return { ...base, list: env.list, source: 'env', locked: true, unavailable: null }
+  // Set at all = the server's list, even when nothing in it is valid (then app mode is off).
+  if (env.set) return { ...base, list: env.list, source: 'env', locked: true, unavailable: null }
   return {
     ...base,
     list: stored,
@@ -165,6 +180,8 @@ export async function appAllowlistState(
 /** Null when app mode may read `mailbox` under `state`; else the sentence to answer (pure). */
 export function appModeRefusal(mailbox: string, state: AppAllowlistState): string | null {
   if (state.unavailable) return `${state.unavailable} Connect the mailbox by signing in.`
+  if (state.env_no_valid)
+    return `${ALLOWLIST_ENV} is set but names no valid mailbox, so app permission is off — fix the server setting, or connect this mailbox by signing in.`
   if (state.list.length === 0)
     return 'App permission is off here: no mailbox is listed for it. An administrator lists the mailboxes the app may read in Settings → Microsoft → Connected mailboxes (or the server’s MAILBOX_APP_ALLOWLIST) — or connect this one by signing in.'
   const a = cleanMailboxAddress(mailbox)

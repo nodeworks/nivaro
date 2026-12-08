@@ -446,6 +446,29 @@ describe('PUT /app-allowlist (the stored list)', () => {
     })
   })
 
+  it('env set but naming no valid mailbox: app mode off over a stored list, saves still 409', async () => {
+    await put({ app_allowlist: [MB] })
+    process.env.MAILBOX_APP_ALLOWLIST = '*@example.com, not-an-address'
+    const res = await put({ app_allowlist: ['two@example.com'] })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().code).toBe('ENV_OWNS_ALLOWLIST')
+    const add = await app.inject({
+      method: 'POST',
+      url: '/mailboxes',
+      payload: { mailbox: MB, auth_mode: 'app' }
+    })
+    expect(add.statusCode).toBe(403)
+    expect(add.json().error).toMatch(/set but names no valid mailbox, so app permission is off/)
+    const status = (await app.inject({ url: '/mailboxes' })).json().data
+    expect(status.app_allowlist).toEqual([])
+    expect(status.app_allowlist_state).toMatchObject({
+      source: 'env',
+      env_no_valid: true,
+      env_invalid: ['*@example.com', 'not-an-address'],
+      stored: ['shared@example.com']
+    })
+  })
+
   it('validates every entry and the length', async () => {
     const bad = await put({
       app_allowlist: ['ok@example.com', '*@example.com', 'two@a.com,b@a.com']
