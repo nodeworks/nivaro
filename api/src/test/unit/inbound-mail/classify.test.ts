@@ -221,31 +221,66 @@ describe('senderProof', () => {
       )
     ).toBe('internal')
   })
-  it('trusts the TOPMOST Authentication-Results with dmarc=pass for the From domain only', () => {
-    const top = {
-      name: 'Authentication-Results',
-      value:
-        'spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com; dmarc=pass action=none header.from=example.com;'
-    }
-    expect(senderProof([top], 'pat@example.com')).toBe('dmarc')
-    expect(senderProof([top], 'pat@evil.example')).toBeNull()
+  const EOP = (from: string, dmarc = 'pass') => ({
+    name: 'Authentication-Results',
+    value: `mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.7) smtp.mailfrom=${from}; dkim=pass (signature was verified) header.d=${from};dmarc=${dmarc} action=none header.from=${from};compauth=${dmarc === 'pass' ? 'pass' : 'fail'} reason=100`
   })
-  it('a forged From: an anonymous sender, or a pass hidden below a failing stamp', () => {
+  const ANON = { name: 'X-MS-Exchange-Organization-AuthAs', value: 'Anonymous' }
+  it("trusts Exchange Online's own (topmost, mx.microsoft.com) header with dmarc=pass for the From domain only", () => {
+    expect(senderProof([EOP('example.com'), ANON], 'pat@example.com')).toBe('dmarc')
+    expect(senderProof([EOP('example.com'), ANON], 'pat@evil.example')).toBeNull()
+    // The older id-less form is opt-in (exchange-online), and then only with Exchange's edge stamp.
+    const idLess = {
+      ...EOP('example.com'),
+      value: EOP('example.com').value.replace('mx.microsoft.com 1; ', '')
+    }
+    expect(senderProof([idLess, ANON], 'pat@example.com')).toBeNull()
+    expect(senderProof([idLess, ANON], 'pat@example.com', ['exchange-online'])).toBe('dmarc')
+    expect(senderProof([idLess], 'pat@example.com', ['exchange-online'])).toBeNull()
+  })
+  it('an attacker-added header BELOW Exchange’s own is never read', () => {
     expect(
       senderProof(
-        [{ name: 'X-MS-Exchange-Organization-AuthAs', value: 'Anonymous' }],
+        [
+          EOP('example.com', 'fail'),
+          ANON,
+          {
+            name: 'Authentication-Results',
+            value: 'dmarc=pass header.from=example.com;compauth=pass'
+          }
+        ],
         'ceo@example.com'
       )
     ).toBeNull()
+  })
+  it('an attacker-added header ABOVE (no trusted authserv-id) makes the message unproven', () => {
     expect(
       senderProof(
         [
           {
             name: 'Authentication-Results',
-            value: 'spf=fail; dmarc=fail action=quarantine header.from=example.com'
+            value: 'evil.example; dmarc=pass header.from=example.com'
           },
-          { name: 'Authentication-Results', value: 'dmarc=pass header.from=example.com' }
+          EOP('example.com'),
+          ANON
         ],
+        'ceo@example.com'
+      )
+    ).toBeNull()
+  })
+  it('a named receiving service counts only when it is on the trusted list', () => {
+    const named = {
+      name: 'Authentication-Results',
+      value:
+        'mx.corp.example; spf=pass smtp.mailfrom=example.com; dmarc=pass header.from=example.com'
+    }
+    expect(senderProof([named], 'pat@example.com', ['mx.corp.example'])).toBe('dmarc')
+    expect(senderProof([named], 'pat@example.com')).toBeNull()
+  })
+  it('a forged From: an anonymous sender, or a pass hidden below a failing stamp', () => {
+    expect(
+      senderProof(
+        [{ name: 'X-MS-Exchange-Organization-AuthAs', value: 'Anonymous' }],
         'ceo@example.com'
       )
     ).toBeNull()

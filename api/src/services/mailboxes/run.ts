@@ -5,6 +5,7 @@ import { decryptValue, encryptValue } from '../encryption.js'
 import { graphAppCredentials } from '../graph-directory.js'
 import { registerReadinessCheck } from '../readiness.js'
 import { appModeAllowlist } from './allowlist.js'
+import { type AppMailRead, appMailReadPermission } from './app-permission.js'
 import { mailboxListenerCount } from './listeners.js'
 import { type PassResult, runMailboxReadPass } from './reader.js'
 import { judgeMailboxes } from './readiness.js'
@@ -100,23 +101,39 @@ export type MailboxStatus = {
   listeners: number
   /** The deployment's MAILBOX_APP_ALLOWLIST: the only mailboxes app mode may read (empty = off). */
   app_allowlist: string[]
+  /** Whether the app token carries the APPLICATION permission Mail.Read (add a mailbox by its
+   *  address, no sign-in). Null = not asked: no registration, or no allowlist (app mode off). */
+  app_mail_read: AppMailRead | null
   connections: PublicMailboxConnection[]
 }
 
-export async function mailboxStatus(): Promise<MailboxStatus> {
+export async function mailboxStatus(opts: { fresh?: boolean } = {}): Promise<MailboxStatus> {
   const avail = mailboxesAvailable()
   if (!avail.available)
-    return { ...avail, configured: false, listeners: 0, app_allowlist: [], connections: [] }
+    return {
+      ...avail,
+      configured: false,
+      listeners: 0,
+      app_allowlist: [],
+      app_mail_read: null,
+      connections: []
+    }
   const reg = await graphAppCredentials().catch(() => null)
   const configured = Boolean(reg?.tenant && reg.clientId && reg.secret)
   const connections = (await mailboxTablesReady(db)) ? await publicConnections() : []
+  const allowlist = appModeAllowlist()
+  const appMailRead =
+    reg && configured && allowlist.length > 0
+      ? await appMailReadPermission(reg, { fresh: opts.fresh })
+      : null
   return {
     ...avail,
     configured,
     listeners: await import('../inbound-mail/listener.js').then((m) =>
       m.activeMailboxListenerCount()
     ),
-    app_allowlist: appModeAllowlist(),
+    app_allowlist: allowlist,
+    app_mail_read: appMailRead,
     connections
   }
 }

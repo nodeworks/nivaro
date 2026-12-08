@@ -39,6 +39,8 @@ type Status = {
   configured: boolean
   listeners: number
   app_allowlist: string[]
+  /** Does the app token carry application Mail.Read? null = not asked (app mode off here). */
+  app_mail_read: { state: 'granted' | 'missing' | 'unknown'; detail: string | null } | null
   connections: Connection[]
 }
 
@@ -203,6 +205,64 @@ function CheckResult({ check }: { check: Check }) {
           </span>
         )}
       </span>
+    </div>
+  )
+}
+
+/** "Reading 2 mailboxes: 1 with the app's permission, 1 as a signed-in account." */
+function modesInUse(connections: Connection[]): string | null {
+  const on = connections.filter((c) => c.enabled)
+  if (on.length === 0) return null
+  const app = on.filter((c) => c.auth_mode === 'app').length
+  const signedIn = on.length - app
+  const n = (k: number) => `${k} mailbox${k === 1 ? '' : 'es'}`
+  if (app === 0) return `Reading ${n(signedIn)} as a signed-in account.`
+  if (signedIn === 0) return `Reading ${n(app)} with the app’s own permission.`
+  return `Reading ${n(on.length)}: ${app} with the app’s own permission, ${signedIn} as a signed-in account.`
+}
+
+function AppPermissionLine({
+  status,
+  checking,
+  onCheckAgain
+}: {
+  status: Status['app_mail_read']
+  checking: boolean
+  onCheckAgain: () => void
+}) {
+  if (!status) return null
+  const granted = status.state === 'granted'
+  return (
+    <div
+      role='status'
+      className={cn(
+        'flex flex-wrap items-start gap-x-2 gap-y-1 text-[11.5px]',
+        granted ? 'text-emerald-800 dark:text-emerald-200' : 'text-amber-800 dark:text-amber-200'
+      )}
+      data-mailbox-app-permission={status.state}
+    >
+      {granted ? (
+        <CheckCircle2 className='mt-px h-3.5 w-3.5 shrink-0' aria-hidden />
+      ) : (
+        <ShieldAlert className='mt-px h-3.5 w-3.5 shrink-0' aria-hidden />
+      )}
+      <span className='min-w-0 flex-1 break-words'>
+        {granted
+          ? 'The app token carries Mail.Read: a listed mailbox is added by its address, no sign-in.'
+          : status.state === 'missing'
+            ? (status.detail ?? 'The app token has no Mail.Read application permission.')
+            : 'Could not ask Microsoft whether the app token carries Mail.Read.'}
+      </span>
+      {!granted && (
+        <button
+          type='button'
+          onClick={onCheckAgain}
+          disabled={checking}
+          className='shrink-0 rounded text-[11.5px] font-medium underline underline-offset-2 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 disabled:opacity-50'
+        >
+          {checking ? 'Checking…' : 'Check again'}
+        </button>
+      )}
     </div>
   )
 }
@@ -399,7 +459,13 @@ export function ConnectedMailboxesCard() {
   })
   const refresh = () => qc.invalidateQueries({ queryKey: KEY })
   const [address, setAddress] = useState('')
-  const [mode, setMode] = useState<Mode>('connected')
+  // Null until someone picks: then the card opens on the app permission when it can be used.
+  const [picked, setPicked] = useState<Mode | null>(null)
+  const recheck = useMutation({
+    mutationFn: () => api.get('/mailboxes?fresh=1').then((r) => r.data.data as Status),
+    onSuccess: (data) => qc.setQueryData(KEY, data),
+    onError: (err) => toast.error(errorText(err, 'Could not ask Microsoft'))
+  })
   const [addCheck, setAddCheck] = useState<Check | null>(null)
   const [pendingConnect, setPendingConnect] = useState<string | null>(null)
 
@@ -455,6 +521,9 @@ export function ConnectedMailboxesCard() {
   const broken = s.connections.some((c) => c.enabled && (c.last_error || c.failed_messages > 0))
   const allowlist = s.app_allowlist ?? []
   const appAllowedFor = (mailbox: string) => allowlist.includes(mailbox.trim().toLowerCase())
+  const appReady = allowlist.length > 0 && s.app_mail_read?.state === 'granted'
+  const mode: Mode = picked ?? (appReady ? 'app' : 'connected')
+  const inUse = modesInUse(s.connections)
   const pill = !s.configured
     ? { text: 'No app registration', tone: 'warn' as const }
     : broken
@@ -478,6 +547,14 @@ export function ConnectedMailboxesCard() {
             Reads new messages in a shared inbox every five minutes and hands them to the extensions
             that file them. Read-only: nothing is marked read, moved or deleted.
           </p>
+          {inUse && (
+            <p
+              className='mt-1 text-[11.5px] text-slate-600 dark:text-muted-foreground'
+              data-mailbox-modes
+            >
+              {inUse}
+            </p>
+          )}
         </div>
         <span
           className={cn(
@@ -542,7 +619,7 @@ export function ConnectedMailboxesCard() {
               label='How the new mailbox is read'
               value={mode}
               onChange={(m) => {
-                setMode(m)
+                setPicked(m)
                 setAddCheck(null)
               }}
             />
@@ -566,6 +643,13 @@ export function ConnectedMailboxesCard() {
                 ? `This server allows: ${allowlist.join(', ')}`
                 : 'App permission is off on this server (MAILBOX_APP_ALLOWLIST names no mailbox).'}
             </p>
+          )}
+          {mode === 'app' && (
+            <AppPermissionLine
+              status={s.app_mail_read}
+              checking={recheck.isPending}
+              onCheckAgain={() => recheck.mutate()}
+            />
           )}
           <div className='flex flex-wrap items-center gap-2'>
             <Input

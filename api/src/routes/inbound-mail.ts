@@ -108,6 +108,13 @@ export async function inboundMailRoutes(app: FastifyInstance): Promise<void> {
       { key: 'bounces', label: 'Bounce reports', value: n('bounce'), href, better: 'down' },
       { key: 'delays', label: 'Delivery delayed reports', value: n('delay'), href, better: 'down' },
       {
+        key: 'unverified_reports',
+        label: 'Unproven delivery reports (not counted)',
+        value: n('report_unverified'),
+        href,
+        better: 'down'
+      },
+      {
         key: 'bad_addresses',
         label: 'Addresses marked bad',
         value: a('bad'),

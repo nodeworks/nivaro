@@ -35,8 +35,10 @@ import {
 /**
  * Connected mailboxes (Settings → Microsoft → Connected mailboxes), migration 601.
  *
- *   GET  /api/mailboxes                  status: app registration set up, listeners, every
- *                                        connection (never its token or delta link)
+ *   GET  /api/mailboxes                  status: app registration set up, listeners, whether the
+ *                                        app token carries application Mail.Read (?fresh=1
+ *                                        asks again), every connection (never its token or
+ *                                        delta link)
  *   POST /api/mailboxes/connect          { mailbox, returnTo?, login_hint? } → { url } of the
  *                                        Microsoft sign-in (PKCE); Origin must be this app's;
  *                                        /api/auth/callback stores the connection as auth_mode
@@ -139,10 +141,12 @@ export async function mailboxRoutes(app: FastifyInstance) {
     return payload
   })
 
-  app.get('/', { preHandler: requireAdmin }, async (_req, reply) => {
+  // ?fresh=1 asks Microsoft again whether the app token carries Mail.Read (else 10 min memo).
+  app.get('/', { preHandler: requireAdmin }, async (req, reply) => {
     const off = unavailable(reply)
     if (off) return off
-    return { data: await mailboxStatus() }
+    const fresh = (req.query as { fresh?: string } | undefined)?.fresh === '1'
+    return { data: await mailboxStatus({ fresh }) }
   })
 
   // Starts the delegated sign-in: a POST from the admin's own page (Origin checked, so another

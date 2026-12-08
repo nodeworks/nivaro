@@ -1377,6 +1377,10 @@ export function registrationMembers(
       onMessage: (fn) => {
         note('mailboxes')
         if (registerMailboxListener(extId, fn)) own('mailbox_listeners', 'onMessage')
+      },
+      coreTakesReply: async (message) => {
+        const { coreTakesReply } = await import('../services/inbound-mail/listener.js')
+        return coreTakesReply(message)
       }
     },
     opsReport: {

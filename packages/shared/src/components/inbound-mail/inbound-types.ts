@@ -77,7 +77,9 @@ export const ACTION_LABEL: Record<string, string> = {
   would_bounce: 'Would mark bounced',
   would_delay: 'Would mark delayed',
   would_auto_reply: 'Would note on the email',
-  would_refuse: 'Would refuse'
+  would_refuse: 'Would refuse',
+  report_unverified: 'Unverified report, not counted',
+  would_report_unverified: 'Unverified report, would not count'
 }
 
 const POSITIVE = 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400'
@@ -104,7 +106,9 @@ export const ACTION_TONE: Record<string, string> = {
   would_bounce: DRY,
   would_delay: DRY,
   would_auto_reply: DRY,
-  would_refuse: DRY
+  would_refuse: DRY,
+  report_unverified: WARN,
+  would_report_unverified: DRY
 }
 
 export type MessageFilter = 'all' | 'replies' | 'refused' | 'bounces' | 'delays' | 'auto'
@@ -117,7 +121,11 @@ export const MESSAGE_FILTERS: Array<{
 }> = [
   { key: 'all', label: 'All' },
   { key: 'replies', label: 'Replies', kind: 'reply' },
-  { key: 'refused', label: 'Refused', action: 'refused,would_refuse' },
+  {
+    key: 'refused',
+    label: 'Refused',
+    action: 'refused,would_refuse,report_unverified,would_report_unverified'
+  },
   { key: 'bounces', label: 'Bounces', kind: 'dsn_failed' },
   { key: 'delays', label: 'Delays', kind: 'dsn_delayed' },
   { key: 'auto', label: 'Automatic replies', kind: 'auto_reply' }

@@ -34,6 +34,8 @@ export type InboundAction =
   | 'would_delay'
   | 'would_auto_reply'
   | 'would_refuse'
+  | 'report_unverified'
+  | 'would_report_unverified'
 
 export interface InboundRow {
   graph_id: string
@@ -188,17 +190,22 @@ export function sendRecipients(to: string): string[] {
     .filter((a) => a.includes('@'))
 }
 
-const RANK: Record<string, number> = { auto_reply: 1, delayed: 2, bounced: 3 }
+const RANK: Record<string, number> = { unverified: 0, auto_reply: 1, delayed: 2, bounced: 3 }
+
+export type DeliveryStatus = 'bounced' | 'delayed' | 'auto_reply' | 'unverified'
 
 /**
  * Set a send's delivery status. A later report only moves it "up": bounced beats delayed beats
  * auto_reply, except that an auto-reply after a delay means it arrived (delayed → auto_reply).
+ * `unverified` (a delivery report we could not prove came from a mail server) is shown only
+ * while the send has nothing else, and anything real replaces it.
  */
 export function nextDeliveryStatus(
   current: string | null,
-  incoming: 'bounced' | 'delayed' | 'auto_reply'
+  incoming: DeliveryStatus
 ): string | null {
   if (!current) return incoming
+  if (incoming === 'unverified') return null
   if (current === 'bounced') return null
   if (current === 'delayed' && incoming === 'auto_reply') return incoming
   return (RANK[incoming] ?? 0) > (RANK[current] ?? 0) ? incoming : null
@@ -207,7 +214,7 @@ export function nextDeliveryStatus(
 export async function setDeliveryStatus(
   k: Knex,
   send: MatchedSend,
-  status: 'bounced' | 'delayed' | 'auto_reply',
+  status: DeliveryStatus,
   detail: string | null,
   at: Date
 ): Promise<boolean> {

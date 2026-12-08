@@ -623,6 +623,11 @@ export interface ExtensionContext {
      *  throw or a hang (2 minutes) is logged and never stops the read or another listener.
      *  `attachments()` / `mime()` fetch through Graph when called — call them inside the handler. */
     onMessage(fn: (message: MailboxMessage) => void | Promise<void>): void
+    /** True when core inbound mail (migration 608) will post this message itself: a person's
+     *  reply to one of this environment's core emails while inbound mail is on, live and posting
+     *  replies on this mailbox. An extension that would also file it leaves it to core. Absent
+     *  on an API older than inbound mail. */
+    coreTakesReply?(message: MailboxMessage): Promise<boolean>
   }
   /** The daily operations report (Health → Daily report). Optional: older APIs do not offer it. */
   opsReport?: {

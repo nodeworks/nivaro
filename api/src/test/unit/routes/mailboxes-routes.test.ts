@@ -33,6 +33,13 @@ vi.mock('../../../services/graph-directory.js', () => ({
     secret: 'secret-1'
   }))
 }))
+vi.mock('../../../services/mailboxes/app-permission.js', () => ({
+  appMailReadPermission: vi.fn(async () => ({
+    state: 'granted',
+    detail: null,
+    checked_at: '2026-12-08T00:00:00.000Z'
+  }))
+}))
 const checks = vi.hoisted(() => ({ calls: [] as unknown[] }))
 vi.mock('../../../services/mailboxes/connect.js', () => ({
   checkMailboxAccess: vi.fn(async (_deps: unknown, args: { mailbox: string; mode: string }) => {
@@ -245,6 +252,7 @@ describe('app-mode allowlist (MAILBOX_APP_ALLOWLIST)', () => {
   it('status says which addresses app mode may read', async () => {
     const res = await app.inject({ url: '/mailboxes' })
     expect(res.json().data.app_allowlist).toEqual(['shared@example.com', 'other@example.com'])
+    expect(res.json().data.app_mail_read.state).toBe('granted')
   })
 })
 

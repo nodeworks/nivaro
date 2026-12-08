@@ -10,7 +10,14 @@
  *   reply        a person's answer naming one of OUR Message-IDs (In-Reply-To / References)
  *   other        anything else (never acted on)
  */
-import type { MailboxHeader } from '@nivaro/extension-kit'
+import {
+  authMethodProperty,
+  authMethodResult,
+  exchangeAuthAsInternal,
+  type MailboxHeader,
+  trustedAuthenticationResults,
+  trustedAuthservIds
+} from '@nivaro/extension-kit'
 import { ourMessageIds } from './message-id.js'
 
 export type InboundKind =
@@ -151,7 +158,7 @@ export interface DsnRecipient {
 const EMAIL = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g
 const STATUS = /\b([245])\.(\d{1,3})\.(\d{1,3})\b/
 
-function addressFaultOf(status: string | null, text: string): boolean {
+export function addressFaultOf(status: string | null, text: string): boolean {
   if (status) {
     const [cls, subject, detail] = status.split('.')
     if (cls !== '5') return false
@@ -234,25 +241,29 @@ export function parseDsn(bodyText: string, sentTo: string[], mailbox: string): D
 export type SenderProof = 'internal' | 'dmarc' | null
 
 /**
- * Can the From address be trusted? Only marks the RECEIVING Exchange stamps:
+ * Can the From address be trusted? Only marks our OWN receiving Exchange made:
  *  - `X-MS-Exchange-Organization-AuthAs: Internal` (Exchange strips every
  *    X-MS-Exchange-Organization-* header a sender supplies at the edge), or
- *  - the TOPMOST Authentication-Results (added by our own receiving server; a sender's own copy
- *    would sit below it) says dmarc=pass for the From domain.
+ *  - the TRUSTED Authentication-Results (kit trustedAuthenticationResults: only the topmost
+ *    header, only from a receiving service on the trusted list — env INBOUND_MAIL_AUTHSERV_IDS,
+ *    default Exchange Online's own) says dmarc=pass for the From domain, and compauth is not
+ *    fail. A header with no trusted authserv-id is ignored, wherever it sits.
  * Anything else: null (the reply is refused, never posted).
  */
-export function senderProof(headers: MailboxHeader[], from: string | null): SenderProof {
+export function senderProof(
+  headers: MailboxHeader[],
+  from: string | null,
+  trusted: readonly string[] = trustedAuthservIds()
+): SenderProof {
   if (!from) return null
-  const authAs = (header(headers, 'x-ms-exchange-organization-authas') ?? '').trim().toLowerCase()
-  if (authAs === 'internal') return 'internal'
-  const top = header(headers, 'authentication-results')
-  if (!top) return null
+  if (exchangeAuthAsInternal(headers)) return 'internal'
+  const ar = trustedAuthenticationResults(headers, trusted)
+  if (!ar) return null
+  if (authMethodResult(ar.value, 'compauth') === 'fail') return null
   const domain = from.slice(from.lastIndexOf('@') + 1).toLowerCase()
-  const dmarc = /\bdmarc=(\w+)[^;]*?header\.from=([^\s;]+)/i.exec(top)
   if (
-    dmarc &&
-    dmarc[1].toLowerCase() === 'pass' &&
-    dmarc[2].toLowerCase().replace(/[;,]$/, '') === domain
+    authMethodResult(ar.value, 'dmarc') === 'pass' &&
+    authMethodProperty(ar.value, 'dmarc', 'header.from') === domain
   )
     return 'dmarc'
   return null

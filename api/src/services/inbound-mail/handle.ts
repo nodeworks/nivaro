@@ -6,10 +6,14 @@
  * its own. Never writes to the mailbox and never sends mail in answer. Acts ONLY on messages that
  * name a send in THIS environment's mail log (dev, staging and production may read one mailbox).
  *
- *   delivery report (failed)   → the send is marked bounced; each failed address counted
- *                                (hard = the address is at fault); N hard bounces in 7 days =
- *                                suppressed (nivaro_mail_suppressions, the send path's filter)
- *   delivery report (delayed)  → the send is marked delayed
+ *   delivery report (failed)   → PROVEN real (dsn.ts: multipart/report whose returned headers
+ *                                carry the send's exact Message-ID, from our own Exchange or a
+ *                                recipient domain's postmaster with a trusted pass): the send is
+ *                                marked bounced; each failed address THAT WAS A RECIPIENT OF THE
+ *                                SEND is counted (hard = the address is at fault); N hard bounces
+ *                                in 7 days = suppressed (nivaro_mail_suppressions). Not proven:
+ *                                an unverified report — shown on the send, never counted.
+ *   delivery report (delayed)  → proven: the send is marked delayed (else unverified, as above)
  *   automatic reply            → the send is marked auto_reply; never posted anywhere
  *   human reply to a CORE send → posted AS the sender (proved by our own mail system's stamp,
  *                                and on the send's recipient list): a record send → a comment on
@@ -28,6 +32,7 @@ import type { Knex } from 'knex'
 import { db } from '../../db/index.js'
 import type { User } from '../../types.js'
 import {
+  addressFaultOf,
   type Classified,
   classifyInbound,
   type DsnRecipient,
@@ -35,6 +40,7 @@ import {
   senderProof,
   storedSubject
 } from './classify.js'
+import { countableFailures, judgeDeliveryReport, readDeliveryReport } from './dsn.js'
 import { messageIdKind, senderDomain } from './message-id.js'
 import { previewOf, stripQuoted } from './quote.js'
 import { type InboundMailState, inboundMailState } from './settings.js'
@@ -117,28 +123,69 @@ async function handleReport(
   state: InboundMailState,
   claim: number,
   message: MailboxMessage,
+  headers: Awaited<ReturnType<NonNullable<MailboxMessage['headers']>>>,
   send: MatchedSend,
   kind: 'dsn_failed' | 'dsn_delayed'
 ): Promise<InboundAction> {
   const at = deps.now()
-  if (kind === 'dsn_delayed') {
-    const target = sendRecipients(send.to).join(', ')
-    if (state.mode === 'live')
-      await setDeliveryStatus(deps.k, send, 'delayed', `Delivery delayed: ${target}`, at)
-    const action = state.mode === 'live' ? 'delay' : wouldOf('delay')
-    await finishInbound(deps.k, claim, { action, target })
+  const live = state.mode === 'live'
+  const sendTo = sendRecipients(send.to)
+  // A raw message that could not be read now (Graph) throws: the reader tries again. Too large
+  // to read (null) = unverified.
+  const report = readDeliveryReport(await message.mime())
+  const verdict = judgeDeliveryReport({
+    report,
+    headers,
+    from: cleanAddress(message.from?.address),
+    sendMessageId: send.message_id,
+    sendTo
+  })
+  const mta = verdict.reportingMta ? `mta:${verdict.reportingMta}`.slice(0, 100) : null
+  if (!verdict.verified) {
+    const action: InboundAction = live ? 'report_unverified' : 'would_report_unverified'
+    if (live)
+      await setDeliveryStatus(
+        deps.k,
+        send,
+        'unverified',
+        `Unverified ${kind === 'dsn_failed' ? 'non-delivery' : 'delay'} report, not counted: ${verdict.why}`,
+        at
+      )
+    await finishInbound(deps.k, claim, {
+      action,
+      refusal: verdict.why,
+      result_ref: mta
+    })
     return action
   }
-  const failed: DsnRecipient[] = parseDsn(
-    message.bodyText,
-    sendRecipients(send.to),
-    message.mailbox
+  if (kind === 'dsn_delayed') {
+    const target = sendTo.join(', ')
+    if (live) await setDeliveryStatus(deps.k, send, 'delayed', `Delivery delayed: ${target}`, at)
+    const action = live ? 'delay' : wouldOf('delay')
+    await finishInbound(deps.k, claim, { action, target, result_ref: mta })
+    return action
+  }
+  // Only the send's own recipients, from the report's own delivery-status part; the human text
+  // is read only for a reason line when the part gives none.
+  const fromText = new Map(
+    parseDsn(message.bodyText, sendTo, message.mailbox).map((r) => [r.address, r] as const)
   )
+  const failed: DsnRecipient[] = (report ? countableFailures(report, sendTo) : []).map((r) => {
+    const text = fromText.get(r.address)
+    const reason = r.diagnostic ?? text?.reason ?? null
+    const status = r.status ?? text?.status ?? null
+    return {
+      address: r.address,
+      status,
+      reason,
+      addressFault: addressFaultOf(status, reason ?? '')
+    }
+  })
   const detail = failed
     .map((f) => `${f.address}${f.status ? ` ${f.status}` : ''}${f.reason ? ` ${f.reason}` : ''}`)
     .join('; ')
-  const action = state.mode === 'live' ? 'bounce' : wouldOf('bounce')
-  if (state.mode === 'live') {
+  const action = live ? 'bounce' : wouldOf('bounce')
+  if (live) {
     await setDeliveryStatus(deps.k, send, 'bounced', detail || 'Not delivered', at)
     for (const f of failed) {
       const r = await noteAddressBounce(
@@ -158,7 +205,8 @@ async function handleReport(
   }
   await finishInbound(deps.k, claim, {
     action,
-    target: failed.map((f) => `${f.address}${f.addressFault ? ' (hard)' : ' (soft)'}`).join(', ')
+    target: failed.map((f) => `${f.address}${f.addressFault ? ' (hard)' : ' (soft)'}`).join(', '),
+    result_ref: mta
   })
   return action
 }
@@ -282,7 +330,7 @@ export async function handleInboundMessage(
     switch (classified.kind) {
       case 'dsn_failed':
       case 'dsn_delayed':
-        action = await handleReport(deps, state, claim, message, send, classified.kind)
+        action = await handleReport(deps, state, claim, message, headers, send, classified.kind)
         break
       case 'auto_reply': {
         action = state.mode === 'live' ? 'auto_reply' : wouldOf('auto_reply')

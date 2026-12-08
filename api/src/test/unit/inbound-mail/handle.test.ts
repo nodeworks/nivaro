@@ -37,6 +37,7 @@ const { clearBouncedAddress, bounceFlagFor } = await import(
   '../../../services/inbound-mail/addresses.js'
 )
 const { messageIdFields } = await import('../../../services/inbound-mail/message-id.js')
+const { ndrMime } = await import('./ndr-fixture.js')
 
 sqliteCompat()
 
@@ -133,6 +134,7 @@ function msg(over: {
   mailbox?: string
   graphId?: string
   attachments?: boolean
+  mime?: Buffer | null
 }): MailboxMessage {
   const graphId = over.graphId ?? `AAMk-${++seq}`
   return {
@@ -148,7 +150,7 @@ function msg(over: {
     bodyText: over.body ?? 'Approved.\n\nFrom: App\nSent: today\nTo: Pat',
     hasAttachments: !!over.attachments,
     attachments: async () => [],
-    mime: async () => null,
+    mime: async () => over.mime ?? null,
     headers: async () => over.headers ?? []
   }
 }
@@ -361,15 +363,22 @@ describe('handleInboundMessage', () => {
   })
 
   it('bounces: send marked, address bad, then suppressed on the second hard bounce; a sign-in clears it', async () => {
+    // A real Exchange NDR: our Exchange's internal stamp, multipart/report, the returned
+    // headers carry the send's exact Message-ID.
     const ndr = (messageId: string) =>
       msg({
         from: 'microsoftexchange00@example.com',
         subject: 'Undeliverable: SE26INV-1 changed state',
         headers: [
           { name: 'Content-Type', value: 'multipart/report; report-type=delivery-status' },
-          { name: 'In-Reply-To', value: messageId }
+          { name: 'In-Reply-To', value: messageId },
+          INTERNAL
         ],
-        body: "Delivery has failed to these recipients or groups:\n\ngone@example.com\nThe email address you entered couldn't be found.\n\n\nRemote Server returned '550 5.1.10 RESOLVER.ADR.RecipientNotFound'"
+        body: "Delivery has failed to these recipients or groups:\n\ngone@example.com\nThe email address you entered couldn't be found.\n\n\nRemote Server returned '550 5.1.10 RESOLVER.ADR.RecipientNotFound'",
+        mime: ndrMime({
+          returnedMessageId: messageId,
+          recipients: [{ address: 'gone@example.com' }]
+        })
       })
     const a = await send({ to: 'gone@example.com' })
     const b = await send({ to: 'gone@example.com' })
@@ -416,8 +425,12 @@ describe('handleInboundMessage', () => {
       msg({
         from: 'postmaster@example.com',
         subject: 'Delivery delayed: x',
-        headers: [{ name: 'In-Reply-To', value: s.messageId }],
-        body: "Delivery is delayed to these recipients or groups:\n\npat.person@example.com\nThis message hasn't been delivered yet."
+        headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+        body: "Delivery is delayed to these recipients or groups:\n\npat.person@example.com\nThis message hasn't been delivered yet.",
+        mime: ndrMime({
+          returnedMessageId: s.messageId,
+          recipients: [{ address: PAT, action: 'delayed', status: '4.4.7', diagnostic: 'timeout' }]
+        })
       }),
       dep
     )
@@ -441,6 +454,181 @@ describe('handleInboundMessage', () => {
     expect(await d('nivaro_mail_address_status')).toHaveLength(0)
   })
 
+  describe('forged delivery reports never touch an address', () => {
+    const eop = (pass: string) => ({
+      name: 'Authentication-Results',
+      value: `mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.7) smtp.mailfrom=${pass}; dkim=none (message not signed) header.d=none;dmarc=pass action=none header.from=${pass};compauth=pass reason=100`
+    })
+    const ANON: MailboxHeader = { name: 'X-MS-Exchange-Organization-AuthAs', value: 'Anonymous' }
+    const untouched = async (sendId: number) => {
+      expect(await d('nivaro_mail_address_status')).toHaveLength(0)
+      expect(await d('nivaro_mail_suppressions')).toHaveLength(0)
+      return d('nivaro_mail_log').where({ id: sendId }).first()
+    }
+
+    it('a real report naming an outside address counts only the send’s own recipient', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'microsoftexchange00@example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@example.com' }, { address: 'ceo@victim.example' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('bounce')
+      expect((await d('nivaro_mail_address_status')).map((x) => x.address)).toEqual([
+        'gone@example.com'
+      ])
+      const forgedOnly = await send({ to: 'gone@example.com' })
+      await handleInboundMessage(
+        msg({
+          from: 'microsoftexchange00@example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: forgedOnly.messageId }, INTERNAL],
+          mime: ndrMime({
+            returnedMessageId: forgedOnly.messageId,
+            recipients: [{ address: 'ceo@victim.example' }]
+          })
+        }),
+        dep
+      )
+      expect(
+        await d('nivaro_mail_address_status').where({ address: 'ceo@victim.example' }).first()
+      ).toBeUndefined()
+    })
+
+    it('a report from an outside sender (not our Exchange) is unverified: shown, never counted', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep, suppressed } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'attacker@evil.example',
+          subject: 'Undeliverable: SE26INV-1 changed state',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ANON, eop('evil.example')],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@example.com' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      const row = await untouched(s.id)
+      expect(row.delivery_status).toBe('unverified')
+      expect(row.delivery_detail).toMatch(/not counted/)
+      expect(suppressed).toEqual([])
+      expect((await inbound())[0]).toMatchObject({
+        action: 'report_unverified',
+        result_ref: 'mta:mw2pr00mb0001.namprd00.prod.outlook.com'
+      })
+    })
+
+    it('an outside postmaster whose domain is not a recipient’s is unverified', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'postmaster@evil.example',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, ANON, eop('evil.example')],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@example.com' }]
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      await untouched(s.id)
+    })
+
+    it('the recipient domain’s own postmaster, with a trusted pass, counts', async () => {
+      const s = await send({ to: 'gone@partner.example' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'postmaster@partner.example',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, eop('partner.example'), ANON],
+          mime: ndrMime({
+            returnedMessageId: s.messageId,
+            recipients: [{ address: 'gone@partner.example' }],
+            reportingMta: 'mx1.partner.example'
+          })
+        }),
+        dep
+      )
+      expect(r.action).toBe('bounce')
+      expect(
+        await d('nivaro_mail_address_status').where({ address: 'gone@partner.example' }).first()
+      ).toMatchObject({ status: 'bad' })
+    })
+
+    it('a report whose returned headers lack the send’s Message-ID is unverified', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'microsoftexchange00@example.com',
+          subject: 'Undeliverable: x',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+          mime: ndrMime({ returnedMessageId: null, recipients: [{ address: 'gone@example.com' }] })
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      expect((await inbound())[0].refusal).toMatch(/Message-ID/)
+      await untouched(s.id)
+    })
+
+    it('a subject-only "Undeliverable:" (no multipart/report) never changes an address', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      const r = await handleInboundMessage(
+        msg({
+          from: 'microsoftexchange00@example.com',
+          subject: 'Undeliverable: SE26INV-1 changed state',
+          headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+          body: 'Delivery has failed to these recipients or groups:\n\ngone@example.com\nuser unknown'
+        }),
+        dep
+      )
+      expect(r.action).toBe('report_unverified')
+      await untouched(s.id)
+    })
+
+    it('where the relays are named, a report from another Reporting-MTA is unverified', async () => {
+      const s = await send({ to: 'gone@example.com' })
+      const { dep } = deps()
+      vi.stubEnv('INBOUND_MAIL_REPORTING_MTAS', 'outlook.com')
+      try {
+        const r = await handleInboundMessage(
+          msg({
+            from: 'microsoftexchange00@example.com',
+            subject: 'Undeliverable: x',
+            headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+            mime: ndrMime({
+              returnedMessageId: s.messageId,
+              recipients: [{ address: 'gone@example.com' }],
+              reportingMta: 'relay.evil.example'
+            })
+          }),
+          dep
+        )
+        expect(r.action).toBe('report_unverified')
+        await untouched(s.id)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+  })
+
   it('dry run records what it WOULD do and changes nothing', async () => {
     const s = await send({ to: 'gone@example.com' })
     const r2 = await send()
@@ -449,8 +637,12 @@ describe('handleInboundMessage', () => {
       msg({
         from: 'mailer-daemon@example.com',
         subject: 'Undeliverable: x',
-        headers: [{ name: 'In-Reply-To', value: s.messageId }],
-        body: 'Delivery has failed to these recipients or groups:\n\ngone@example.com\nuser unknown'
+        headers: [{ name: 'In-Reply-To', value: s.messageId }, INTERNAL],
+        body: 'Delivery has failed to these recipients or groups:\n\ngone@example.com\nuser unknown',
+        mime: ndrMime({
+          returnedMessageId: s.messageId,
+          recipients: [{ address: 'gone@example.com' }]
+        })
       }),
       dep
     )
@@ -501,5 +693,52 @@ describe('handleInboundMessage', () => {
     const { dep } = deps({}, { k: empty })
     expect((await handleInboundMessage(msg({}), dep)).skipped).toBe('tables missing')
     await empty.destroy()
+  })
+})
+
+const { coreTakesReply } = await import('../../../services/inbound-mail/listener.js')
+const { saveInboundSettings, bustInboundSettingsCache } = await import(
+  '../../../services/inbound-mail/settings.js'
+)
+
+describe('ctx.mailboxes.coreTakesReply (the efp-ops / core split)', () => {
+  const configure = async (patch: Record<string, unknown>) => {
+    await saveInboundSettings({ enabled: true, mailbox: MAILBOX, ...patch })
+    bustInboundSettingsCache()
+  }
+
+  beforeAll(async () => {
+    if (!(await d.schema.hasTable('nivaro_settings_overrides')))
+      await d.schema.createTable('nivaro_settings_overrides', (t) => {
+        t.increments('id')
+        t.string('instance_key', 255)
+        t.text('data')
+        t.dateTime('updated_at')
+        t.dateTime('created_at')
+      })
+  })
+
+  it('true only for a person’s reply to a CORE send while inbound mail is live and posting', async () => {
+    const core = await send()
+    const ext = await send({ ext: true })
+    const reply = (to: string) => msg({ headers: [{ name: 'In-Reply-To', value: to }, INTERNAL] })
+    await configure({ mode: 'live', post_replies: true })
+    expect(await coreTakesReply(reply(core.messageId))).toBe(true)
+    expect(await coreTakesReply(reply(ext.messageId))).toBe(false)
+    expect(await coreTakesReply(reply(id(999_999)))).toBe(false)
+    expect(
+      await coreTakesReply(
+        msg({
+          mailbox: 'other@example.com',
+          headers: [{ name: 'In-Reply-To', value: core.messageId }]
+        })
+      )
+    ).toBe(false)
+    await configure({ mode: 'dry_run' })
+    expect(await coreTakesReply(reply(core.messageId))).toBe(false)
+    await configure({ mode: 'live', post_replies: false })
+    expect(await coreTakesReply(reply(core.messageId))).toBe(false)
+    await configure({ enabled: false, mode: 'live', post_replies: true })
+    expect(await coreTakesReply(reply(core.messageId))).toBe(false)
   })
 })
