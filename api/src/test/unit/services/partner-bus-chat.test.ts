@@ -74,3 +74,44 @@ describe('partner bus chat shapes', () => {
     off()
   })
 })
+
+// Vendor chat part 2 (Task 5): huddle and ring events.
+describe('partner bus huddle + ring shapes', () => {
+  it('parseEvent accepts chat what huddle', () => {
+    expect(bus.parseEvent({ kind: 'chat', orgId: 'ORG-A', room: ROOM, what: 'huddle' })).toEqual({
+      kind: 'chat',
+      orgId: 'ORG-A',
+      room: ROOM,
+      what: 'huddle'
+    })
+  })
+
+  it('parseEvent accepts chat_ring exactly and refuses extra keys or a non-outside room', () => {
+    expect(
+      bus.parseEvent({ kind: 'chat_ring', orgId: 'ORG-A', room: ROOM, userId: 'U-1' })
+    ).toEqual({ kind: 'chat_ring', orgId: 'ORG-A', room: ROOM, userId: 'U-1' })
+    expect(
+      bus.parseEvent({ kind: 'chat_ring', orgId: 'ORG-A', room: ROOM, userId: 'U-1', name: 'Sam' })
+    ).toBeNull()
+    expect(
+      bus.parseEvent({ kind: 'chat_ring', orgId: 'ORG-A', room: 'ch:general', userId: 'U-1' })
+    ).toBeNull()
+    expect(bus.parseEvent({ kind: 'chat_ring', orgId: 'ORG-A', room: ROOM })).toBeNull()
+    expect(
+      bus.parseEvent({ kind: 'chat_ring', orgId: 'ORG A!', room: ROOM, userId: 'U-1' })
+    ).toBeNull()
+  })
+
+  it('announceOutsideRing tells the bus for an outside room only, and never throws', async () => {
+    const got: unknown[] = []
+    const off = bus.onPartnerEvent((e) => got.push(e))
+    await live.announceOutsideRing('ch:general', 'u-1')
+    await live.announceOutsideRing(ROOM, 'not an id!')
+    expect(got).toEqual([])
+    await live.announceOutsideRing(ROOM, 'u-1')
+    expect(got).toEqual([{ kind: 'chat_ring', orgId: 'ORG-A', room: ROOM, userId: 'U-1' }])
+    await live.announceOutsideChat(ROOM, 'huddle', 'u-1')
+    expect(got.at(-1)).toEqual({ kind: 'chat', orgId: 'ORG-A', room: ROOM, what: 'huddle' })
+    off()
+  })
+})

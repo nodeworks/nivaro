@@ -342,6 +342,13 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
       const { isOutsideRoom } = await import('./huddle-outside.js')
       return isOutsideRoom(room)
     },
+    // Vendor chat part 2: a value-free `chat_huddle` frame for the room's vendors (no-op for any
+    // other room); best-effort, never awaited by the roster broadcast.
+    outsideNotify(room) {
+      void import('./partner/chat-live.js')
+        .then(({ announceOutsideChat }) => announceOutsideChat(room, 'huddle'))
+        .catch(() => undefined)
+    },
     async postLine(room, text) {
       const { postChatMessage } = await import('./chat-send.js')
       await postChatMessage(

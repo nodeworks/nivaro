@@ -105,16 +105,19 @@ export type PartnerBusEvent =
   | { kind: 'member_disabled'; userId: string }
   | { kind: 'org_disabled'; orgId: string }
   /** Partner chat: something changed in an outside room of `orgId` (a message, a read mark,
-   *  or the room list itself). Room key only, never text. */
+   *  the room list itself, or — vendor chat part 2 — its huddle). Room key only, never text. */
   | {
       kind: 'chat'
       orgId: string
       room: string
-      what: 'message' | 'read' | 'rooms'
+      what: 'message' | 'read' | 'rooms' | 'huddle'
       /** Who sent the message / read the room, when known (an id, never a name). */
       userId?: string
     }
   | { kind: 'chat_typing'; orgId: string; room: string; userId: string; state: 'start' | 'stop' }
+  /** Vendor chat part 2: `userId` is being rung into the huddle of an outside room of `orgId`
+   *  (only that person's streams hear it, and only while a member). */
+  | { kind: 'chat_ring'; orgId: string; room: string; userId: string }
   /** Partner chat: these people's online / idle state changed (each stream keeps the ones its
    *  organisation may see). */
   | { kind: 'presence'; userIds: string[] }

@@ -251,6 +251,20 @@ describe('seat join in an outside room', () => {
   })
 })
 
+describe('vendors hear roster changes (Task 5)', () => {
+  it('every roster broadcast tells the partner stream through outsideNotify', async () => {
+    const told: string[] = []
+    deps.outside = async () => true
+    deps.outsideNotify = (room) => {
+      told.push(room)
+    }
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.leave('s1', staff, OUT)
+    expect(told).toEqual([OUT, OUT])
+  })
+})
+
 describe('the socket path in an outside room', () => {
   it('drops huddle:signal in an outside room', async () => {
     const sent: Array<{ to: string; event: string }> = []

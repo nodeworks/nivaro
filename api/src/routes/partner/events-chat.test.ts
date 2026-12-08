@@ -273,4 +273,44 @@ describe('chat frames on the partner stream', () => {
       bus.parseEvent({ kind: 'chat', orgId: fx.ORG_A, room: 'global', what: 'message' })
     ).toBeNull()
   })
+
+  // Vendor chat part 2 (Task 5): huddles and ringing, value-free.
+  it('a chat_huddle frame reaches members of the same org only, keys {kind, room}', async () => {
+    const ann = open(fx.USER_A)
+    const amy = open(fx.USER_A3)
+    const bob = open(fx.USER_B)
+    await vi.waitFor(() => {
+      for (const s of [ann, amy, bob]) expect(s.text).toContain(': connected')
+    })
+    await live.announceOutsideChat(room, 'huddle')
+    await vi.waitFor(() => expect(ann.text).toContain('chat_huddle'))
+    expect(frames(ann.text).filter((f) => f.kind === 'chat_huddle')).toEqual([
+      { kind: 'chat_huddle', room }
+    ])
+    await new Promise((r) => setTimeout(r, 80))
+    expect(amy.text).not.toContain('chat_huddle')
+    expect(bob.text).not.toContain('chat_huddle')
+    for (const s of [ann, amy, bob]) s.req?.destroy()
+  })
+
+  it('chat_ring reaches only the rung person, and only while a member', async () => {
+    const ann = open(fx.USER_A)
+    const amy = open(fx.USER_A3)
+    await vi.waitFor(() => {
+      for (const s of [ann, amy]) expect(s.text).toContain(': connected')
+    })
+    await live.announceOutsideRing(room, fx.USER_A)
+    await vi.waitFor(() => expect(ann.text).toContain('chat_ring'))
+    expect(frames(ann.text).filter((f) => f.kind === 'chat_ring')).toEqual([
+      { kind: 'chat_ring', room }
+    ])
+    // Amy is not a member: a ring addressed to her is never sent.
+    await live.announceOutsideRing(room, fx.USER_A3)
+    // an internal room is never announced
+    await live.announceOutsideRing('ch:general', fx.USER_A)
+    await new Promise((r) => setTimeout(r, 80))
+    expect(amy.text).not.toContain('chat_ring')
+    expect(frames(ann.text).filter((f) => f.kind === 'chat_ring')).toHaveLength(1)
+    for (const s of [ann, amy]) s.req?.destroy()
+  })
 })

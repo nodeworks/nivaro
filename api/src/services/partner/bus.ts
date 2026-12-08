@@ -39,6 +39,7 @@ const KINDS = new Set([
   'org_disabled',
   'chat',
   'chat_typing',
+  'chat_ring',
   'presence',
   'replay_record'
 ])
@@ -94,10 +95,23 @@ export function parseEvent(v: unknown): PartnerBusEvent | null {
       const what = e.what
       if (!orgId || !ID_RE.test(orgId) || !room || room.length > 200 || !OUTSIDE_ROOM_RE.test(room))
         return null
-      if (what !== 'message' && what !== 'read' && what !== 'rooms') return null
+      if (what !== 'message' && what !== 'read' && what !== 'rooms' && what !== 'huddle')
+        return null
       const userId = s('userId')
       if (userId !== null && !ID_RE.test(userId)) return null
       return { kind: 'chat', orgId, room, what, ...(userId ? { userId } : {}) }
+    }
+    case 'chat_ring': {
+      // Exactly these keys (vendor chat part 2): a ring is addressed to one person.
+      const allowed = new Set(['kind', 'orgId', 'room', 'userId'])
+      if (Object.keys(e).some((k) => !allowed.has(k))) return null
+      const orgId = s('orgId')
+      const room = s('room')
+      const userId = s('userId')
+      if (!orgId || !ID_RE.test(orgId) || !room || room.length > 200 || !OUTSIDE_ROOM_RE.test(room))
+        return null
+      if (!userId || !ID_RE.test(userId)) return null
+      return { kind: 'chat_ring', orgId, room, userId }
     }
     case 'chat_typing': {
       const orgId = s('orgId')
