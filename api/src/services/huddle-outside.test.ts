@@ -282,6 +282,26 @@ describe('a read-only outside room takes no call (Task 6)', () => {
   })
 })
 
+describe('eviction in an outside room never depends on the mode key (review M-6)', () => {
+  it('leave and displace evict even when the mode key is gone', async () => {
+    deps.outside = async () => true
+    const evicted: Array<string | null> = []
+    deps.sfuEvict = async ({ identity }) => {
+      evicted.push(identity)
+    }
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.join('t1', staff2, OUT)
+    // The mode key expired or was deleted: an outside huddle is on the SFU all the same.
+    await redis.del(`nvr:huddle:-:${OUT}:mode`)
+    await ops.join('s2', staff, OUT) // displaces s1
+    expect(evicted).toContain('U-STAFF#s1')
+    await redis.del(`nvr:huddle:-:${OUT}:mode`)
+    await ops.leave('t1', staff2, OUT)
+    expect(evicted).toContain('U-STAFF2#t1')
+  })
+})
+
 describe('vendors hear roster changes (Task 5)', () => {
   it('every roster broadcast tells the partner stream through outsideNotify', async () => {
     const told: string[] = []

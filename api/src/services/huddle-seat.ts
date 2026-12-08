@@ -140,6 +140,13 @@ export function createSeatOps(
     }
   }
 
+  /** Is the room's huddle on the SFU? An outside room always is (review M-6): its eviction never
+   *  depends on a mode key that may have expired or been deleted. */
+  async function onSfu(room: string): Promise<boolean> {
+    if ((await huddleMode(deps.redis, scope.tenantNow(), room)) === 'sfu') return true
+    return huddleRoomIsOutside(deps, room)
+  }
+
   /** An outside room the person may no longer send into is read-only: no call there either.
    *  Never true for an internal room (no read); a failed check = read-only. */
   async function readOnly(room: string, user: User): Promise<boolean> {
@@ -182,7 +189,7 @@ export function createSeatOps(
       readHuddleEnd(deps.redis, tenant, room)
     ])
     await deps.redis.del(k.start, k.meta, k.set, k.mode, k.session)
-    if (mode === 'sfu') await evict(room, session, null)
+    if (mode === 'sfu' || (await huddleRoomIsOutside(deps, room))) await evict(room, session, null)
     const ms = Date.now() - Number(start)
     await record(() => deps.sessions?.end(tenant, room), room)
     const duration = formatHuddleDuration(ms)
@@ -256,7 +263,7 @@ export function createSeatOps(
   async function displace(room: string, peer: HuddlePeer) {
     const tenant = scope.tenantNow()
     const k = huddleKeys(tenant, room)
-    const sfu = (await huddleMode(deps.redis, tenant, room)) === 'sfu'
+    const sfu = await onSfu(room)
     const session = sfu ? await huddleSession(deps.redis, tenant, room) : null
     // The seat goes first and the room is told (a vendor tab learns from its chat_huddle frame
     // that its seat moved), then the media server drops the old connection.
@@ -333,7 +340,7 @@ export function createSeatOps(
         // A fresh session: a new id (so a new LiveKit room), no leftover mode. Whatever the
         // previous session's SFU room still holds is closed first.
         const stale = await huddleSession(deps.redis, tenant, r)
-        if (stale && (await huddleMode(deps.redis, tenant, r)) === 'sfu') {
+        if (stale && (await onSfu(r))) {
           await evict(r, stale, null)
         }
         await deps.redis.del(k.mode)
@@ -393,7 +400,7 @@ export function createSeatOps(
     try {
       // #2859: on the SFU, the server drops the connection too — a token outlives nothing. Read
       // before the seat goes; the eviction runs after the roster changed and the room was told.
-      const sfu = (await huddleMode(deps.redis, tenant, room)) === 'sfu'
+      const sfu = await onSfu(room)
       let identity: string | null = null
       let session: string | null = null
       if (sfu) {

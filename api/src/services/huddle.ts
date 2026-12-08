@@ -141,12 +141,16 @@ export function setHuddleStaleEvictor(fn: StaleEvictor | null): void {
 /** The evictor built from a deps set: on an SFU huddle, each stale browser's identity is
  *  removed from the LiveKit room; fire-and-forget, failures only warn. */
 export function staleEvictorFor(
-  deps: Pick<HuddleDeps, 'redis' | 'sfuEvict' | 'warn'>
+  deps: Pick<HuddleDeps, 'redis' | 'sfuEvict' | 'warn' | 'outside'>
 ): StaleEvictor {
   return (tenant, room, stale) => {
     if (!deps.sfuEvict) return
     void (async () => {
-      if ((await huddleMode(deps.redis, tenant, room)) !== 'sfu') return
+      // An outside room is always on the SFU (review M-6), whatever its mode key says.
+      const sfu =
+        (await huddleMode(deps.redis, tenant, room)) === 'sfu' ||
+        (await huddleRoomIsOutside(deps, room))
+      if (!sfu) return
       const session = await huddleSession(deps.redis, tenant, room)
       if (!session) return
       for (const s of stale) {
