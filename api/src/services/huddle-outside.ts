@@ -2,8 +2,22 @@ import { createHmac } from 'node:crypto'
 import { config } from '../config.js'
 import { OUTSIDE_ROOM_RE } from './chat-outside.js'
 import { isMultiTenant } from './deployment-mode.js'
-import { type HuddleSettings, outsideSfuServer, sfuConfigured } from './huddle-settings.js'
-import { outsideRoomPrefix, type SfuServer, sfuCloseAllRooms } from './huddle-sfu.js'
+import {
+  getHuddleSettings,
+  HUDDLE_SETTINGS_CACHE_MS,
+  type HuddleSettings,
+  outsideServerFingerprint,
+  outsideSfuServer,
+  retireOutsideServer,
+  sameOutsideServer,
+  sfuConfigured
+} from './huddle-settings.js'
+import {
+  OUTSIDE_SFU_TOKEN_TTL_S,
+  outsideRoomPrefix,
+  type SfuServer,
+  sfuCloseAllRooms
+} from './huddle-sfu.js'
 import { instanceKey } from './instance-key.js'
 import { currentTenantKey } from './tenant-rooms.js'
 
@@ -70,42 +84,79 @@ export async function sfuServerFor(
   }
 }
 
-/** Longer than the huddle settings cache (30 s per replica, huddle-settings.ts): by then no
- *  replica can still mint a token for the old outside server. */
-export const OUTSIDE_CLOSE_AGAIN_MS = 35_000
+/** How often the old outside server's rooms are closed again after a change. */
+export const OUTSIDE_CLOSE_EVERY_MS = 30_000
+/**
+ * How long a replaced outside server is treated as live for closing: a stale replica's settings
+ * copy (HUDDLE_SETTINGS_CACHE_MS) can mint a token for it until the last moment, and that token
+ * can still open a connection for its whole life (OUTSIDE_SFU_TOKEN_TTL_S); plus a margin.
+ */
+export const OUTSIDE_RETIRE_WINDOW_MS =
+  HUDDLE_SETTINGS_CACHE_MS + OUTSIDE_SFU_TOKEN_TTL_S * 1000 + 30_000
 
 /**
- * The outside media server was cleared or changed (`before` → `next`): close every room of this
- * instance (per app on a Hub shared deployment) on the OLD server with its old credentials —
- * afterwards nothing could evict anyone there. Once now, and once more after
- * OUTSIDE_CLOSE_AGAIN_MS (review M-3): another replica's settings cache may still hand out
- * old-server tokens for up to 30 s after the first close. Best-effort: a failed close warns.
- * Answers whether anything was scheduled. The prefix is computed now, in the caller's app.
+ * The outside media server was cleared or changed (`before` → `next`): fail closed against
+ * anyone still reaching the OLD server through this instance (per app on a Hub shared
+ * deployment), with its old credentials — afterwards nothing could evict them.
+ *  - every other replica is told at once (`announce`, huddle-settings-bus.ts) and drops its
+ *    cached settings, so it stops minting for the old server now, not when its copy expires;
+ *  - this instance's rooms on the old server are closed now and again every
+ *    OUTSIDE_CLOSE_EVERY_MS until OUTSIDE_RETIRE_WINDOW_MS has passed (cache TTL + token TTL +
+ *    margin), bounded — a token minted by a stale replica just before it heard the change can
+ *    still connect late; a switch back to the old server stops the closes;
+ *  - the old server is retired in this process for the window: the reconcile sweep closes our
+ *    rooms there too (huddle-outside-reconcile.ts).
+ * Best-effort per close: a failed close warns and the next one tries again. Answers whether the
+ * server changed. The prefix is computed now, in the caller's app.
  */
 export function closeOldOutsideCalls(
   before: HuddleSettings,
   next: HuddleSettings,
   warn: (obj: Record<string, unknown>, msg: string) => void,
-  later: (fn: () => void, ms: number) => void = (fn, ms) => {
-    setTimeout(fn, ms).unref?.()
-  }
+  opts: {
+    later?: (fn: () => void, ms: number) => void
+    /** Tell the other replicas (fingerprint of the old server). */
+    announce?: (oldServer: string) => void
+    /** The settings as they stand when a repeated close is due (default: getHuddleSettings). */
+    current?: () => Promise<HuddleSettings>
+    now?: () => number
+  } = {}
 ): boolean {
   const was = outsideSfuServer(before)
   const now = outsideSfuServer(next)
-  if (
-    !was ||
-    (now &&
-      now.livekit_url === was.livekit_url &&
-      now.livekit_api_key === was.livekit_api_key &&
-      now.livekit_api_secret === was.livekit_api_secret)
-  )
-    return false
+  if (!was || sameOutsideServer(was, now)) return false
+  const later =
+    opts.later ??
+    ((fn: () => void, ms: number) => {
+      setTimeout(fn, ms).unref?.()
+    })
+  const clock = opts.now ?? Date.now
+  const current = opts.current ?? getHuddleSettings
+  retireOutsideServer(was, clock() + OUTSIDE_RETIRE_WINDOW_MS)
+  opts.announce?.(outsideServerFingerprint(was))
   const prefix = outsideRoomPrefix(outsideRoomTag())
   const close = () =>
-    void sfuCloseAllRooms(was, { prefix }).catch((err) =>
+    sfuCloseAllRooms(was, { prefix }).catch((err) => {
       warn({ err }, 'huddle: closing calls on the old outside media server failed')
-    )
-  close()
-  later(close, OUTSIDE_CLOSE_AGAIN_MS)
+      return 0
+    })
+  void close()
+  let stopped = false
+  const again = async () => {
+    if (stopped) return
+    // Switched back to the old server meanwhile: its calls are live again, never closed.
+    const s = await current().catch(() => null)
+    if (s && sameOutsideServer(outsideSfuServer(s), was)) {
+      stopped = true
+      return
+    }
+    await close()
+  }
+  for (
+    let at = OUTSIDE_CLOSE_EVERY_MS;
+    at <= OUTSIDE_RETIRE_WINDOW_MS;
+    at += OUTSIDE_CLOSE_EVERY_MS
+  )
+    later(() => void again(), at)
   return true
 }

@@ -629,6 +629,28 @@ export async function buildServer() {
       })
       if (stopAppEpochs) app.addHook('onClose', stopAppEpochs)
     }
+    // Huddle settings changes reach every replica at once: a replica stops minting tokens for a
+    // replaced outside (vendor) media server now, not when its 30 s copy expires.
+    {
+      const { startHuddleSettingsBus } = await import('./services/huddle-settings-bus.js')
+      const { OUTSIDE_RETIRE_WINDOW_MS } = await import('./services/huddle-outside.js')
+      const { INSTANCE_ID } = await import('./services/instance-roster.js')
+      // Never holds boot or shutdown (a Redis that is slow to answer only delays the listening).
+      let stopHuddleBus: (() => void) | null = null
+      void startHuddleSettingsBus({
+        redis: app.redis as never,
+        instance: INSTANCE_ID,
+        windowMs: OUTSIDE_RETIRE_WINDOW_MS,
+        warn: (obj, msg) => app.log.warn(obj, msg)
+      })
+        .then((stop) => {
+          stopHuddleBus = stop
+        })
+        .catch(() => {})
+      app.addHook('onClose', async () => {
+        stopHuddleBus?.()
+      })
+    }
     const { startInstanceRoster } = await import('./services/instance-roster.js')
     startInstanceRoster(app.redis)
     // Post-mortem 2026-10-23 4.3: per-minute lag peaks + route rates for the event-loop and

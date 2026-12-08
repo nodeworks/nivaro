@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto'
+import { config } from '../config.js'
 import { registerAppKeyed } from './app-forget.js'
 import { perAppJobs } from './deployment-mode.js'
 import { decryptValue, encryptValue, isEncrypted } from './encryption.js'
@@ -245,10 +246,82 @@ export function mergeHuddlePatch(stored: HuddleSettings, patch: unknown): Huddle
 
 // ── Storage (30 s cache per tenant; the PATCH route busts it) ─────────────────
 // Keyed by tenant: in cloud mode one process serves many tenants, each with its own row.
+/** How long a replica serves its cached huddle settings without reading them again. */
+export const HUDDLE_SETTINGS_CACHE_MS = 30_000
 const cache = registerAppKeyed(new Map<string, { at: number; value: HuddleSettings }>())
 
 export function bustHuddleSettingsCache(): void {
   cache.clear()
+}
+
+/**
+ * A short, non-reversible name for an outside media server (address + key, keyed by this
+ * deployment's SESSION_SECRET): what a settings-change announcement carries between replicas
+ * instead of anything secret (huddle-settings-bus.ts).
+ */
+export function outsideServerFingerprint(s: SfuServer): string {
+  const n = s.livekit_url.trim().toLowerCase().replace(/\/+$/, '')
+  return createHmac('sha256', String(config.SESSION_SECRET ?? ''))
+    .update(`outside-server\u0000${n}\u0000${s.livekit_api_key}`)
+    .digest('hex')
+    .slice(0, 16)
+}
+
+/** Same outside media server (address with case and trailing slashes ignored, same key)? */
+export function sameOutsideServer(a: SfuServer | null, b: SfuServer | null): boolean {
+  return !!a && !!b && outsideServerFingerprint(a) === outsideServerFingerprint(b)
+}
+
+/**
+ * Outside media servers this process stopped using, per app, each until a time (security
+ * review of M-3): while a retired server may still hold a connection a stale replica minted for
+ * it, the reconcile sweep closes this instance's rooms on it (huddle-outside-reconcile.ts).
+ * Process memory only: the credentials never leave the settings row and this process.
+ */
+const retired = registerAppKeyed(new Map<string, Array<{ server: SfuServer; until: number }>>())
+
+/** Remember `server` as retired for the current app until `until` (ms). */
+export function retireOutsideServer(
+  server: SfuServer,
+  until: number,
+  tenant: string = currentTenantKey()
+): void {
+  const list = (retired.get(tenant) ?? []).filter((r) => !sameOutsideServer(r.server, server))
+  list.push({ server, until })
+  retired.set(tenant, list.slice(-8))
+}
+
+/** The current app's retired outside servers still inside their window (expired ones dropped);
+ *  never `current` (an admin who switched back to a server un-retires it). */
+export function retiredOutsideServers(
+  current: SfuServer | null,
+  now = Date.now(),
+  tenant: string = currentTenantKey()
+): SfuServer[] {
+  const live = (retired.get(tenant) ?? []).filter((r) => r.until > now)
+  if (live.length) retired.set(tenant, live)
+  else retired.delete(tenant)
+  return live.map((r) => r.server).filter((srv) => !sameOutsideServer(srv, current))
+}
+
+/**
+ * Another replica changed the huddle settings of `tenant` (huddle-settings-bus.ts): drop this
+ * process's cached copy at once, so it stops minting tokens for an old outside server now rather
+ * than when its cache expires. When the copy it held named the outside server that was replaced
+ * (`oldServer` fingerprint), that server is retired here too for `windowMs`: this process may
+ * have minted for it, and its own reconcile sweep then closes our rooms there.
+ */
+export function heardHuddleSettingsChange(
+  tenant: string,
+  oldServer: string | null,
+  windowMs: number,
+  now = Date.now()
+): void {
+  const held = cache.get(tenant)
+  cache.delete(tenant)
+  const server = held ? outsideSfuServer(held.value) : null
+  if (server && oldServer && outsideServerFingerprint(server) === oldServer)
+    retireOutsideServer(server, now + windowMs, tenant)
 }
 
 /** Stored secrets opened (sealed on a shared deployment, plain elsewhere); one that does not
@@ -291,7 +364,7 @@ async function readStored(): Promise<{
 export async function getHuddleSettings(): Promise<HuddleSettings> {
   const tenant = currentTenantKey()
   const hit = cache.get(tenant)
-  if (hit && Date.now() - hit.at < 30_000) return hit.value
+  if (hit && Date.now() - hit.at < HUDDLE_SETTINGS_CACHE_MS) return hit.value
   let value = HUDDLE_DEFAULTS
   try {
     // Cloud mode: the platform's media servers, never a tenant's (huddle-destinations.ts).

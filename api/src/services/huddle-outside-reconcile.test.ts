@@ -240,6 +240,52 @@ describe('sweep (every 15 s, the leader only)', () => {
   })
 })
 
+describe('sweep on a replaced outside server (security review of M-3)', () => {
+  it('closes our rooms on a retired server every tick of its window, even with none set now', async () => {
+    const w = world()
+    const OLD = { livekit_url: 'wss://old.example', livekit_api_key: 'k', livekit_api_secret: 's' }
+    const oldRooms = new Map([
+      [nameOf(A, 'S1'), NOW_S - 1],
+      [outsideSfuRoomName('othertag00', null, A, 'S1'), NOW_S - 1]
+    ])
+    const deleted: string[] = []
+    const deps = {
+      ...w.deps,
+      retired: () => [OLD],
+      listRooms: async (srv: typeof SERVER) =>
+        srv === OLD
+          ? [...oldRooms].map(([name, created_s]) => ({ name, created_s }))
+          : w.deps.listRooms(),
+      deleteRoom: async (srv: typeof SERVER, room: string) => {
+        if (srv === OLD) deleted.push(room)
+        else await w.deps.deleteRoom(srv, room)
+      }
+    }
+    w.setServer(null)
+    const out = await createOutsideReconciler(deps).sweep()
+    // Ours only, however young (nobody may be on the old server at all).
+    expect(deleted).toEqual([nameOf(A, 'S1')])
+    expect(out.closed).toBe(1)
+  })
+
+  it('a failed list on the retired server logs and the sweep goes on', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-GHOST#x'])
+    const OLD = { livekit_url: 'wss://old.example', livekit_api_key: 'k', livekit_api_secret: 's' }
+    const deps = {
+      ...w.deps,
+      retired: () => [OLD],
+      listRooms: async (srv: typeof SERVER) => {
+        if (srv === OLD) throw new Error('down')
+        return w.deps.listRooms()
+      }
+    }
+    await createOutsideReconciler(deps).sweep()
+    expect(w.warns.join(' ')).toMatch(/replaced outside server/)
+    expect(w.removed).toEqual(['U-GHOST#x'])
+  })
+})
+
 describe('coalescing (roster changes)', () => {
   it('many roster changes in one room run one reconcile shortly after', async () => {
     vi.useFakeTimers()

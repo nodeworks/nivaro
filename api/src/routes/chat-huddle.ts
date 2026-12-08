@@ -22,11 +22,13 @@ import {
   outsideSameServer,
   saveHuddleSettings
 } from '../services/huddle-settings.js'
+import { announceHuddleSettingsChange } from '../services/huddle-settings-bus.js'
 import {
   huddleProbeStatus,
   type ProbeRedis,
   runHuddleProbe
 } from '../services/huddle-turn-monitor.js'
+import { INSTANCE_ID } from '../services/instance-roster.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
 
 /**
@@ -133,10 +135,19 @@ export async function chatHuddleRoutes(app: FastifyInstance) {
       })
     }
     const next = await saveHuddleSettings(req.body)
-    // The outside media server cleared or changed: everyone still on the old one is dropped now
-    // (and again once every replica's settings cache moved on), with its old credentials —
-    // afterwards nothing could evict them (best-effort, logged).
-    closeOldOutsideCalls(before, next, (obj, msg) => req.log.warn(obj, msg))
+    // The outside media server cleared or changed: every replica stops minting for the old one at
+    // once, and everyone still on it is dropped now and again until any token a stale replica
+    // minted has run out, with its old credentials — afterwards nothing could evict them
+    // (best-effort, logged; huddle-outside.ts closeOldOutsideCalls).
+    // Every other replica drops its cached copy at once (huddle-settings-bus.ts).
+    const announce = (oldServer: string | null) =>
+      announceHuddleSettingsChange(app.redis as never, {
+        t: currentTenantKey(),
+        i: INSTANCE_ID,
+        o: oldServer
+      })
+    if (!closeOldOutsideCalls(before, next, (obj, msg) => req.log.warn(obj, msg), { announce }))
+      announce(null)
     await logActivity({
       action: 'update',
       collection: 'nivaro_settings_overrides',

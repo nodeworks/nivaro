@@ -5,7 +5,7 @@ import { OUTSIDE_ROOM_RE } from './chat-outside.js'
 import { type HuddleRedis, huddlePeers, huddleSession } from './huddle.js'
 import { outsideRoomTag } from './huddle-outside.js'
 import type { CallRefusal } from './huddle-seat.js'
-import { getHuddleSettings, outsideSfuServer } from './huddle-settings.js'
+import { getHuddleSettings, outsideSfuServer, retiredOutsideServers } from './huddle-settings.js'
 import {
   outsideRoomPrefix,
   outsideSfuRoomName,
@@ -75,6 +75,9 @@ export interface OutsideReconcileDeps {
   listParticipants(s: SfuServer, room: string): Promise<string[]>
   removeParticipant(s: SfuServer, room: string, identity: string): Promise<void>
   deleteRoom(s: SfuServer, room: string): Promise<void>
+  /** Outside servers this process stopped using that are still inside their window (never the
+   *  current one): our rooms on them are closed on every sweep (security review of M-3). */
+  retired?(current: SfuServer | null): SfuServer[]
   /** Why this person may not be in a call in `room` (null = allowed). May throw (= refused). */
   callRefusal(userId: string, room: string): Promise<CallRefusal | null>
   warn(obj: Record<string, unknown>, msg: string): void
@@ -157,9 +160,34 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     return reconcileOn(server, room, new Map())
   }
 
+  /** Close every room of ours on a replaced outside server (nobody may still be there). */
+  async function closeOnRetired(old: SfuServer, out: { closed: number }): Promise<void> {
+    let rooms: Array<{ name: string; created_s: number | null }>
+    try {
+      rooms = await deps.listRooms(old)
+    } catch (err) {
+      deps.warn({ err }, 'huddle: could not list rooms on a replaced outside server; next tick')
+      return
+    }
+    const prefix = outsideRoomPrefix(deps.tag())
+    for (const r of rooms) {
+      if (!r.name.startsWith(prefix)) continue
+      if (out.closed >= OUTSIDE_RECONCILE_MAX_CLOSE) return
+      try {
+        await deps.deleteRoom(old, r.name)
+        out.closed++
+      } catch (err) {
+        deps.warn({ err }, 'huddle: closing a room on a replaced outside server failed')
+      }
+    }
+  }
+
   async function sweep() {
     const out = { rooms: 0, removed: 0, closed: 0 }
     const server = await deps.server()
+    // A replaced outside server: a stale replica may have minted for it until it heard the
+    // change, so our rooms there are closed on every tick of its window, whatever is set now.
+    for (const old of deps.retired?.(server) ?? []) await closeOnRetired(old, out)
     if (!server) return out
     const members = [...new Set(await deps.registry.members())].sort()
     const complete = members.length <= OUTSIDE_RECONCILE_MAX_KNOWN
@@ -291,6 +319,7 @@ export function defaultOutsideReconcileDeps(app: FastifyInstance): OutsideReconc
     listParticipants: (s, room) => sfuListParticipants(s, room),
     removeParticipant: (s, room, identity) => sfuRemoveParticipant(s, room, identity),
     deleteRoom: (s, room) => sfuDeleteRoom(s, room),
+    retired: (current) => retiredOutsideServers(current),
     async callRefusal(userId, room) {
       const { getUser } = await import('./users.js')
       const user = (await getUser(userId)) as User | undefined

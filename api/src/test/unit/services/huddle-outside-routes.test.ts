@@ -15,7 +15,8 @@ const h = vi.hoisted(() => ({
   probed: [] as unknown[],
   rooms: new Set<string>(),
   admin: true,
-  readOnly: false
+  readOnly: false,
+  published: [] as Array<[string, string]>
 }))
 vi.mock('../../../services/chat-outside-rules.js', async (orig) => ({
   ...(await orig<typeof import('../../../services/chat-outside-rules.js')>()),
@@ -104,7 +105,11 @@ function redisWithSeat() {
     zrange: async (k: string) => [...(z.get(k)?.keys() ?? [])],
     hgetall: async (k: string) => Object.fromEntries(hash.get(k) ?? []),
     hdel: async () => 0,
-    get: async (k: string) => str.get(k) ?? null
+    get: async (k: string) => str.get(k) ?? null,
+    publish: async (c: string, m: string) => {
+      h.published.push([c, m])
+      return 1
+    }
   }
 }
 
@@ -118,6 +123,7 @@ beforeEach(async () => {
   h.rooms = new Set([OUT])
   h.admin = true
   h.readOnly = false
+  h.published.length = 0
   vi.unstubAllEnvs()
   app = Fastify()
   app.decorate('redis', redisWithSeat() as never)
@@ -228,6 +234,12 @@ describe('admin settings', () => {
     ])
     // only this instance's rooms: never every room on a shared vendor media server
     expect(h.prefixes).toEqual([expect.stringMatching(/^nvr-o[0-9a-f]{10}-$/)])
+    // every other replica is told at once, by fingerprint only (nothing secret on the channel)
+    expect(h.published).toHaveLength(1)
+    expect(h.published[0][0]).toMatch(/nvr:huddle-settings$/)
+    const msg = JSON.parse(h.published[0][1])
+    expect(msg).toMatchObject({ t: '', o: expect.stringMatching(/^[0-9a-f]{16}$/) })
+    expect(h.published[0][1]).not.toMatch(/vendors\.example|"os"|"ok"/)
     // an unrelated save closes nothing
     h.closed.length = 0
     h.prefixes.length = 0
@@ -238,6 +250,8 @@ describe('admin settings', () => {
       payload: { switch_at: 6 }
     })
     expect(h.closed).toEqual([])
+    // …but other replicas still drop their copy of the settings at once
+    expect(JSON.parse(h.published.at(-1)![1])).toMatchObject({ o: null })
   })
 
   it('GET says whether calls with vendors can be set up here, secret masked', async () => {
