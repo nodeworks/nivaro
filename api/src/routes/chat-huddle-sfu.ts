@@ -30,8 +30,9 @@ import { currentTenantKey } from '../services/tenant-rooms.js'
 /**
  * Large huddles (#2859) over REST — registered under /chat/huddle next to the
  * mesh routes:
- *   GET /sfu-token?room=&socket=  a LiveKit access token for the huddle's SFU room (an outside
- *                                 room: the outside server's two-minute token, relay_only: true). Gated like
+ *   GET /sfu-token?room=&socket=[&relay=1]  a LiveKit access token for the huddle's SFU room (an outside
+ *                                 room: the outside server's two-minute token, relay_only: true, only with relay=1 — else 409
+ *                                 UPDATE_NEEDED, review I-2). Gated like
  *                                 every huddle read (canSeeRoom), then by the huddle being ON
  *                                 the SFU right now, and by presence: the socket must already
  *                                 be in the room's huddle as this person (sfuTokenDecision).
@@ -52,7 +53,7 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
   setHuddleStaleEvictor(staleEvictorFor(defaultHuddleDeps(app)))
 
   app.get('/sfu-token', async (req, reply) => {
-    const q = req.query as { room?: string; socket?: string }
+    const q = req.query as { room?: string; socket?: string; relay?: string }
     const room = String(q.room ?? '')
     const socket = typeof q.socket === 'string' ? q.socket.slice(0, 64) : ''
     if (huddleRoomKind(room) !== 'ok' || !socket) {
@@ -67,6 +68,16 @@ export async function chatHuddleSfuRoutes(app: FastifyInstance) {
     const outside = await isOutsideRoom(room)
     const outsideServer = outside ? outsideSfuServer(s) : null
     if (outside && !outsideServer) return reply.code(404).send({ error: OUTSIDE_MEDIA_OFF_ERROR })
+    // Review I-2: an outside call is relay only for staff too — only a client that says it
+    // connects relay only (`relay=1`, the new shared client) gets its token; an older app is told
+    // to update instead of connecting without relay.
+    if (outside && q.relay !== '1') {
+      return reply.code(409).send({
+        code: 'UPDATE_NEEDED',
+        reason: 'update-needed',
+        error: 'Update the app to join calls with vendors'
+      })
+    }
     // An outside room that went read-only for this person takes no call: no fresh token (the
     // next ping drops the seat).
     if (outside && (await outsideReadOnlyFor(room, String(user.id)))) {

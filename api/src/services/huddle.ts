@@ -46,7 +46,8 @@ import { inSocketTenant } from './socket-tenant.js'
  * STALE_MS. Joining the first person and leaving the last one post a system
  * line through chat-send.ts, the one send path.
  *
- * Events (client → server): huddle:join {room}, huddle:leave {room},
+ * Events (client → server): huddle:join {room, relay?} (relay: true = the client connects relay
+ * only; required in an outside room, review I-2), huddle:leave {room},
  * huddle:signal {room, to, data}, huddle:state {room, muted?, screen?},
  * huddle:ping {room}. Server → client: huddle:joined {room, self, peers},
  * huddle:peers {room, peers, mode} (to the huddle AND everyone with the room open),
@@ -572,7 +573,7 @@ export function registerHuddle(
   const peersOf = (room: string) => huddlePeers(deps.redis, scope.tenantNow(), room)
   const broadcast = (room: string) => ops.broadcast(room)
 
-  async function join(payload: { room?: unknown }): Promise<void> {
+  async function join(payload: { room?: unknown; relay?: unknown }): Promise<void> {
     const room = payload?.room
     const user = getUser()
     if (!user) return deny(room, 'not-signed-in')
@@ -587,6 +588,10 @@ export function registerHuddle(
       if (await huddleRoomIsOutside(deps, r)) {
         const { chatPartnerOf } = await import('./chat-outside.js')
         if ((await chatPartnerOf(String(user.id))) !== null) return deny(r, 'partner')
+        // Review I-2: outside calls are relay only for staff too, so only a client that connects
+        // relay only may join one. The new shared client says so (`relay: true`); an older one
+        // (an app not updated yet) is told to update instead of joining without relay.
+        if (payload?.relay !== true) return deny(r, 'update-needed')
       }
     } catch {
       return deny(r, 'partner')

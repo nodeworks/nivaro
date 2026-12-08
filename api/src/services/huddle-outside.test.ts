@@ -34,7 +34,13 @@ vi.mock('./socket-tenant.js', () => ({
   inSocketTenant: (_s: unknown, h: (...a: unknown[]) => unknown) => h
 }))
 
-import { type HuddleDeps, type HuddleRedis, huddleMode, registerHuddle } from './huddle.js'
+import {
+  type HuddleDeps,
+  type HuddleRedis,
+  huddleMode,
+  huddlePeers,
+  registerHuddle
+} from './huddle.js'
 import { isOutsideRoom, sfuServerFor } from './huddle-outside.js'
 import { createSeatOps } from './huddle-seat.js'
 import { normalizeHuddleSettings } from './huddle-settings.js'
@@ -161,6 +167,7 @@ const settingsWithBoth = normalizeHuddleSettings({
 const settingsInternalOnly = normalizeHuddleSettings(internal)
 
 let redis: ReturnType<typeof fakeRedis>
+const huddlePeersOf = (room: string) => huddlePeers(redis, null, room)
 let deps: HuddleDeps
 beforeEach(() => {
   outsideRooms.set = new Set([OUT])
@@ -354,8 +361,8 @@ describe('the socket path in an outside room', () => {
     const b = fakeSocket('S2')
     registerHuddle(io as never, a.socket as never, () => staff, scope, deps)
     registerHuddle(io as never, b.socket as never, () => staff2, scope, deps)
-    await a.fire('huddle:join', { room: OUT })
-    await b.fire('huddle:join', { room: OUT })
+    await a.fire('huddle:join', { room: OUT, relay: true })
+    await b.fire('huddle:join', { room: OUT, relay: true })
     sent.length = 0
     await a.fire('huddle:signal', { room: OUT, to: 'S2', data: { sdp: 'x' } })
     expect(sent.filter((s) => s.event === 'huddle:signal')).toEqual([])
@@ -363,6 +370,26 @@ describe('the socket path in an outside room', () => {
       event: 'huddle:denied',
       payload: { room: OUT, reason: 'relay-only' }
     })
+  })
+
+  it('an old client (no relay signal) is refused update-needed in an outside room only', async () => {
+    const a = fakeSocket('S1')
+    registerHuddle(
+      { to: () => ({ emit: () => {} }) } as never,
+      a.socket as never,
+      () => staff,
+      scope,
+      deps
+    )
+    await a.fire('huddle:join', { room: OUT })
+    expect(a.emitted.at(-1)).toEqual({
+      event: 'huddle:denied',
+      payload: { room: OUT, reason: 'update-needed' }
+    })
+    expect(await huddlePeersOf(OUT)).toEqual([])
+    // An internal room is unchanged for old clients.
+    await a.fire('huddle:join', { room: 'ch:ops' })
+    expect(a.emitted.some((e) => e.event === 'huddle:joined')).toBe(true)
   })
 
   it('a partner account is refused on the socket path (defensive)', async () => {

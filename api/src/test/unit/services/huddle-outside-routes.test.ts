@@ -128,10 +128,24 @@ beforeEach(async () => {
 const token = () =>
   app.inject({
     method: 'GET',
-    url: `/api/chat/huddle/sfu-token?room=${encodeURIComponent(OUT)}&socket=S1`
+    url: `/api/chat/huddle/sfu-token?room=${encodeURIComponent(OUT)}&socket=S1&relay=1`
   })
 
 describe('/sfu-token in an outside room', () => {
+  it('an old client (no relay=1) is refused update-needed; an internal room is unchanged', async () => {
+    h.settings = { ...internal, ...outsideSrv }
+    const r = await app.inject({
+      method: 'GET',
+      url: `/api/chat/huddle/sfu-token?room=${encodeURIComponent(OUT)}&socket=S1`
+    })
+    expect(r.statusCode).toBe(409)
+    expect(r.json()).toEqual({
+      code: 'UPDATE_NEEDED',
+      reason: 'update-needed',
+      error: 'Update the app to join calls with vendors'
+    })
+  })
+
   it('only the internal server set: 404, never a token from it', async () => {
     h.settings = { ...internal }
     const r = await token()

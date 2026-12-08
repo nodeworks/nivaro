@@ -44,14 +44,15 @@ import { partnerChatChain } from './chat.js'
  * the caller's own (a guessed or someone else's seat is NOT_FOUND and stays untouched). Outside
  * rooms are always on the outside media server, relay only (huddle-outside.ts).
  *
- *   POST /join {room}                     → {data: {self, peers, mode: 'sfu'}}
+ *   POST /join {room, relay: true}        → {data: {self, peers, mode: 'sfu'}} (no relay: true =
+ *                                            409 update-needed, review I-2)
  *   POST /ping {room, seat}               → 204 (404 = seat gone or access lost; the seat left
  *                                            and the media server dropped it)
  *   POST /state {room, seat, muted?, screen?, camera?, hand?} → 204
  *   POST /leave {room, seat}              → 204 (also sent as fetch keepalive on page close)
  *   GET  /presence?room=                  → {data: {room, peers}}
  *   POST /ring/answer {room, accept}      → 204 (answers a ring; the room is judged again)
- *   GET  /token?room=&seat=               → {data: {url, token, room, identity, ttl_s: 120,
+ *   GET  /token?room=&seat=&relay=1       → {data: {url, token, room, identity, ttl_s: 120,
  *                                            relay_only: true}}
  *
  * Preconditions on every route: the partner host, a signed-in partner caller, the partner chat
@@ -160,8 +161,10 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
 
   app.post('/chat/huddle/join', { preHandler: chain }, async (req, reply) => {
     const { caller, user } = who(req)
-    const b = bodyOf(req, ['room'])
+    const b = bodyOf(req, ['room', 'relay'])
     const room = await visibleRoom(user, b.room)
+    // Review I-2: only a client that connects relay only may take part (the portal sends it).
+    if (b.relay !== true) return reply.code(409).send(huddleRefusedBody('update-needed'))
     const seat = `partner:${randomUUID()}`
     const r = await seatOps().ops.join(seat, user, room)
     if (!r.ok) {
@@ -267,11 +270,12 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
 
   app.get('/chat/huddle/token', { preHandler: chain }, async (req, reply) => {
     const { user } = who(req)
-    const q = req.query as { room?: unknown; seat?: unknown }
+    const q = req.query as { room?: unknown; seat?: unknown; relay?: unknown }
     const room = roomKey(q.room)
     const seat = await ownSeat(user, room, q.seat)
     const gone = await callGone(reply, seat, user, room)
     if (gone) return gone
+    if (q.relay !== '1') return reply.code(409).send(huddleRefusedBody('update-needed'))
     const s = await getHuddleSettings()
     const picked = await sfuServerFor(room, s)
     // An outside room only ever gets the outside server's token; none set = no call.

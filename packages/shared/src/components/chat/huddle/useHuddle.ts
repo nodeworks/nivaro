@@ -50,10 +50,14 @@ export function useHuddle(room: string | null) {
   const enabled = usable && ice?.enabled !== false
 
   // #2859: the LiveKit token for a large huddle, minted for my socket once I am in the roster.
+  // relay=1: this client connects relay only when the token says so (outside rooms require it,
+  // review I-2).
   const fetchSfu = useCallback(
     (forRoom: string, socket: string) =>
       client
-        .request<{ data: SfuTokenConfig }>(get('/chat/huddle/sfu-token', { room: forRoom, socket }))
+        .request<{ data: SfuTokenConfig }>(
+          get('/chat/huddle/sfu-token', { room: forRoom, socket, relay: '1' })
+        )
         .then((r) => r.data),
     [client]
   )

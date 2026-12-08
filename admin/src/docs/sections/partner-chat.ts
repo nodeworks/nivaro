@@ -185,11 +185,11 @@ export const partnerChatGuide: DocSection = {
       head: ['Route (partner host)', 'What it does'],
       rows: [
         [
-          '`POST /api/partner/chat/huddle/join` `{room}`',
+          '`POST /api/partner/chat/huddle/join` `{room, relay: true}`',
           'Take a seat → `{data:{self, peers, mode:"sfu"}}` (`peers` = the others).'
         ],
         [
-          '`GET /api/partner/chat/huddle/token?room=&seat=`',
+          '`GET /api/partner/chat/huddle/token?room=&seat=&relay=1`',
           'Join token for the outside media server → `{data:{url, token, room, identity, ttl_s:120, relay_only:true}}`.'
         ],
         [
@@ -202,7 +202,7 @@ export const partnerChatGuide: DocSection = {
     },
     {
       type: 'p',
-      text: 'A refused join answers 409 `{"error":{"code":"HUDDLE_REFUSED","message":"Not available.","reason":"…"}}` with reason `outside-media-off`, `off`, `full`, `no-access` or `read-only`; a room the caller cannot see is 404. Staff in outside rooms use the normal huddle socket events with the same rules.'
+      text: 'A refused join answers 409 `{"error":{"code":"HUDDLE_REFUSED","message":"Not available.","reason":"…"}}` with reason `outside-media-off`, `off`, `full`, `no-access`, `read-only` or `update-needed`; a room the caller cannot see is 404. Calls with vendors are relay only on both sides, so only a client that connects relay only may join: it says so with `relay: true` on join and `relay=1` on the token. Without it the answer is reason `update-needed` (“Update the app to join calls with vendors”). Staff in outside rooms use the normal huddle socket events with the same rules (`huddle:join {room, relay: true}`, `GET /api/chat/huddle/sfu-token?…&relay=1`; an older app is refused `update-needed`, and calls in internal rooms are unchanged).'
     },
     { type: 'h2', id: 'partner-chat-presence', text: 'Presence' },
     {

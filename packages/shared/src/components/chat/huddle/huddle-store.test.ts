@@ -143,6 +143,54 @@ describe('joining from another window (one seat per person)', () => {
     store.clearError()
   })
 
+  it('tells an old app to update on update-needed (review I-2)', () => {
+    store.set({ room: 'ch:out-0123456789ab', status: 'joining', self: null, peers: [] })
+    store.onDenied({ room: 'ch:out-0123456789ab', reason: 'update-needed' })
+    expect(store.getSnapshot()).toMatchObject({
+      status: 'error',
+      error: 'Update the app to join calls with vendors.'
+    })
+    store.clearError()
+  })
+
+  it('every join says this client connects relay only (review I-2), rejoins too', async () => {
+    const sent: Array<[string, unknown]> = []
+    const handlers = new Map<string, (p?: unknown) => void>()
+    const transport = {
+      on: (ev: string, h: (p?: unknown) => void) => {
+        handlers.set(ev, h)
+        return () => {}
+      },
+      emit: (ev: string, p: unknown) => {
+        sent.push([ev, p])
+      }
+    }
+    const track = { enabled: true, label: 'mic', stop: () => {} }
+    const md = (navigator as { mediaDevices?: unknown }).mediaDevices
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => ({ getAudioTracks: () => [track], getTracks: () => [track] })
+      }
+    })
+    try {
+      store.attach(transport, async () => ({ enabled: true, iceServers: [] }) as never)
+      await store.join('ch:out-0123456789ab')
+      expect(sent.filter(([ev]) => ev === 'huddle:join')).toEqual([
+        ['huddle:join', { room: 'ch:out-0123456789ab', relay: true }]
+      ])
+      store.set({ status: 'live' })
+      handlers.get('auth:ok')?.()
+      expect(sent.filter(([ev]) => ev === 'huddle:join').at(-1)).toEqual([
+        'huddle:join',
+        { room: 'ch:out-0123456789ab', relay: true }
+      ])
+    } finally {
+      store.leave()
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: md })
+    }
+  })
+
   it('relay-only is never shown and never hangs up (an internal refusal)', () => {
     store.set({ room: 'ch:out-0123456789ab', status: 'live', self: 'S1', peers: [] })
     store.onDenied({ room: 'ch:out-0123456789ab', reason: 'relay-only' })

@@ -297,10 +297,27 @@ const presence = async (r: string, user = fx.USER_A) =>
     user: string
   }>
 
+describe('only a relay-capable client may call (review I-2)', () => {
+  it('a join or token without the relay signal is refused update-needed', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const old = await post('/join', { room: r })
+    expect(old.statusCode).toBe(409)
+    expect(old.json()).toEqual({
+      error: { code: 'HUDDLE_REFUSED', message: 'Not available.', reason: 'update-needed' }
+    })
+    expect(await presence(r)).toEqual([])
+    expect((await post('/join', { room: r, relay: 'yes' })).statusCode).toBe(409)
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const tok = await get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}`)
+    expect(tok.statusCode).toBe(409)
+    expect(tok.json().error.reason).toBe('update-needed')
+  })
+})
+
 describe('partner huddle doorway', () => {
   it('joins an outside room the vendor is a member of, always on the SFU', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const res = await post('/join', { room: r })
+    const res = await post('/join', { room: r, relay: true })
     expect(res.statusCode).toBe(200)
     expect(res.json().data).toMatchObject({
       mode: 'sfu',
@@ -331,7 +348,7 @@ describe('partner huddle doorway', () => {
     })
     const other = await room('outside_group', [fx.USER_B, fx.STAFF], fx.ORG_B)
     for (const r of ['ch:general-internal', other, 'ch:out-bbbbbbbbbbbb', 'global', 'dm:A:B']) {
-      const res = await post('/join', { room: r })
+      const res = await post('/join', { room: r, relay: true })
       expect(res.statusCode).toBe(404)
       expect(res.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Not found.' } })
     }
@@ -340,7 +357,7 @@ describe('partner huddle doorway', () => {
   it('a refused join answers 409 HUDDLE_REFUSED with its reason', async () => {
     settingsHolder.outside = false
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const res = await post('/join', { room: r })
+    const res = await post('/join', { room: r, relay: true })
     expect(res.statusCode).toBe(409)
     expect(res.json()).toEqual({
       error: { code: 'HUDDLE_REFUSED', message: 'Not available.', reason: 'outside-media-off' }
@@ -350,7 +367,7 @@ describe('partner huddle doorway', () => {
 
   it("404s a seat that is not the caller's (ping, state, leave, token)", async () => {
     const r = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     const guessed = 'partner:00000000-0000-4000-8000-000000000000'
     for (const s of [seat, guessed]) {
       expect((await post('/ping', { room: r, seat: s }, fx.USER_A3)).statusCode).toBe(404)
@@ -361,7 +378,7 @@ describe('partner huddle doorway', () => {
       expect(
         (
           await get(
-            `/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(s)}`,
+            `/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(s)}&relay=1`,
             fx.USER_A3
           )
         ).statusCode
@@ -376,7 +393,7 @@ describe('partner huddle doorway', () => {
 
   it('pings, changes state and leaves its own seat', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     expect((await post('/ping', { room: r, seat })).statusCode).toBe(204)
     const st = await post('/state', {
       room: r,
@@ -405,7 +422,7 @@ describe('partner huddle doorway', () => {
 
   it('evicts on the next ping once access is lost', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
     chat.clearChatCaches()
     expect((await post('/ping', { room: r, seat })).statusCode).toBe(404)
@@ -422,8 +439,8 @@ describe('partner huddle doorway', () => {
 
   it('a second tab takes the seat; the first seat is gone from presence', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const first = (await post('/join', { room: r })).json().data.self as string
-    const second = (await post('/join', { room: r })).json().data.self as string
+    const first = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const second = (await post('/join', { room: r, relay: true })).json().data.self as string
     expect(second).not.toBe(first)
     expect((await presence(r)).map((p) => p.socket)).toEqual([second])
     // The old tab learns at once through chat_huddle, and its next ping says the seat is gone.
@@ -436,7 +453,7 @@ describe('partner huddle doorway', () => {
 
   it('answers 429 HUDDLE_RATE_LIMITED past 60 calls a minute', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     let last = 0
     for (let i = 0; i < PARTNER_HUDDLE_RATE_MAX; i++)
       last = (await post('/ping', { room: r, seat })).statusCode
@@ -448,8 +465,10 @@ describe('partner huddle doorway', () => {
 
   it("mints a relay-only outside token only for the caller's own seat", async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
-    const res = await get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}`)
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
+    const res = await get(
+      `/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}&relay=1`
+    )
     expect(res.statusCode).toBe(200)
     const t = res.json().data
     expect(t).toMatchObject({
@@ -467,14 +486,16 @@ describe('partner huddle doorway', () => {
 
   it('refuses on a non-partner host and for staff sessions', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    expect((await post('/join', { room: r }, fx.USER_A, 'efp.example.com')).statusCode).toBe(404)
-    expect((await post('/join', { room: r }, fx.STAFF)).statusCode).toBe(404)
-    expect((await post('/join', { room: r }, '')).statusCode).toBe(401)
+    expect(
+      (await post('/join', { room: r, relay: true }, fx.USER_A, 'efp.example.com')).statusCode
+    ).toBe(404)
+    expect((await post('/join', { room: r, relay: true }, fx.STAFF)).statusCode).toBe(404)
+    expect((await post('/join', { room: r, relay: true }, '')).statusCode).toBe(401)
   })
 
   it('a vendor org team room is open to its members', async () => {
     const r = await room('org_team', [fx.USER_A, fx.USER_A3])
-    const res = await post('/join', { room: r })
+    const res = await post('/join', { room: r, relay: true })
     expect(res.statusCode).toBe(200)
     expect(res.json().data.mode).toBe('sfu')
   })
@@ -486,7 +507,7 @@ describe('partner huddle doorway', () => {
 
   it('a read-only outside DM takes no call: refused read-only on join, ping, state and token', async () => {
     const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     // Sam is no longer reachable staff for org A: the DM is read-only both ways.
     const readOnly = () => {
       hook = []
@@ -508,14 +529,14 @@ describe('partner huddle doorway', () => {
     // the seat left and the media server dropped it
     expect(sfu.removed.some((a) => a[2] === `${fx.USER_A}#${seat}`)).toBe(true)
     expect(await presence(r)).toEqual([])
-    refusedReadOnly(await post('/join', { room: r }))
+    refusedReadOnly(await post('/join', { room: r, relay: true }))
     // a seat taken before the room went read-only: state and token refuse it the same way
     hook = [fx.STAFF]
     reach._resetPartnerReach()
     reach._setPartnerReachEnabledCheck(async () => true)
     reach.registerPartnerReach('ext', async () => hook)
     chat.clearChatCaches()
-    const s2 = (await post('/join', { room: r })).json().data.self as string
+    const s2 = (await post('/join', { room: r, relay: true })).json().data.self as string
     readOnly()
     refusedReadOnly(await post('/state', { room: r, seat: s2, muted: true }))
     const s3seat = s2
@@ -524,20 +545,22 @@ describe('partner huddle doorway', () => {
 
   it('a read-only room refuses the token with read-only', async () => {
     const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     hook = []
     reach._resetPartnerReach()
     reach._setPartnerReachEnabledCheck(async () => true)
     reach.registerPartnerReach('ext', async () => hook)
     chat.clearChatCaches()
-    const res = await get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}`)
+    const res = await get(
+      `/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}&relay=1`
+    )
     expect(res.statusCode).toBe(409)
     expect(res.json().error).toMatchObject({ code: 'HUDDLE_REFUSED', reason: 'read-only' })
   })
 
   it('real access loss stays a 404, not read-only', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
     chat.clearChatCaches()
     expect((await post('/state', { room: r, seat, muted: true })).statusCode).toBe(404)
@@ -546,11 +569,11 @@ describe('partner huddle doorway', () => {
   it('staff hear vendor roster changes through the socket server that is live NOW', async () => {
     const { setIo } = await import('../../services/io-holder.js')
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    await post('/join', { room: r })
+    await post('/join', { room: r, relay: true })
     const later: Array<[string, string]> = []
     setIo({ to: (to: string) => ({ emit: (ev: string) => later.push([to, ev]) }) } as never)
     try {
-      const seat = (await post('/join', { room: r })).json().data.self as string
+      const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
       expect(later).toContainEqual([`chat:${r}`, 'huddle:peers'])
       later.length = 0
       await post('/leave', { room: r, seat })
@@ -562,7 +585,7 @@ describe('partner huddle doorway', () => {
 
   it('a leave never spends the huddle limiter (a goodbye always lands)', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     for (let i = 0; i < PARTNER_HUDDLE_RATE_MAX; i++) await post('/ping', { room: r, seat })
     expect((await post('/ping', { room: r, seat })).statusCode).toBe(429)
     expect((await post('/leave', { room: r, seat })).statusCode).toBe(204)
@@ -571,7 +594,7 @@ describe('partner huddle doorway', () => {
 
   it('presence reads never spend the huddle limiter', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     for (let i = 0; i < PARTNER_HUDDLE_RATE_MAX + 5; i++)
       expect((await get(`/presence?room=${encodeURIComponent(r)}`)).statusCode).toBe(200)
     expect((await post('/ping', { room: r, seat })).statusCode).toBe(204)
@@ -579,7 +602,7 @@ describe('partner huddle doorway', () => {
 
   it('camera takes a stream id or false', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     expect((await post('/state', { room: r, seat, camera: '{abc-123}' })).statusCode).toBe(204)
     expect(((await presence(r))[0] as Record<string, unknown>).cam).toBe('{abc-123}')
     expect((await post('/state', { room: r, seat, camera: false })).statusCode).toBe(204)
@@ -589,7 +612,7 @@ describe('partner huddle doorway', () => {
 
   it('the room hears the seat go before the media server drops it', async () => {
     const r = await room('outside_group', [fx.USER_A, fx.STAFF])
-    const seat = (await post('/join', { room: r })).json().data.self as string
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
     events.length = 0
     const order: string[] = []
     const offOrder = bus.onPartnerEvent(() => order.push('frame'))
@@ -654,7 +677,7 @@ describe('ringing vendors and staff', () => {
 
   it('a vendor starting an outside DM huddle rings the staff member as today', async () => {
     const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
-    expect((await post('/join', { room: r })).statusCode).toBe(200)
+    expect((await post('/join', { room: r, relay: true })).statusCode).toBe(200)
     await vi.waitFor(() => expect(staffNotices).toHaveLength(1))
     expect(staffNotices[0][0]).toBe(fx.STAFF.toUpperCase())
     expect(staffNotices[0][1]).toMatchObject({ category: 'huddle', item: r })

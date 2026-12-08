@@ -188,6 +188,15 @@ interface PeerLink {
 
 type Listener = () => void
 
+/**
+ * The huddle:join payload. `relay: true` tells the server this client connects relay only when a
+ * call's token says so (huddle-sfu.ts, `relay_only`): calls with vendors (outside rooms) refuse
+ * a client that does not say it (`update-needed`, review I-2). Internal rooms ignore it.
+ */
+export function joinPayload(room: string): { room: string; relay: true } {
+  return { room, relay: true }
+}
+
 class HuddleStore {
   private state: HuddleState = IDLE
   private listeners = new Set<Listener>()
@@ -291,7 +300,7 @@ class HuddleStore {
       // A reconnect is a new server socket: join again and rebuild every link.
       transport.on('auth:ok', () => {
         if (this.state.room && this.state.status === 'live') {
-          this.transport?.emit('huddle:join', { room: this.state.room })
+          this.transport?.emit('huddle:join', joinPayload(this.state.room))
         }
       })
     ]
@@ -386,7 +395,7 @@ class HuddleStore {
     for (const t of this.mic.getAudioTracks()) t.enabled = !this.state.muted
     this.set({ micLabel: this.mic.getAudioTracks()[0]?.label || null })
     await this.iceServers(room).catch(() => null)
-    this.transport.emit('huddle:join', { room })
+    this.transport.emit('huddle:join', joinPayload(room))
   }
 
   leave(): void {
@@ -650,6 +659,8 @@ class HuddleStore {
       'outside-media-off': 'Calls with vendors are not set up on this instance.',
       // The conversation with the outside organisation went read-only (reach lost, turned off).
       'read-only': 'Calls are off in this conversation.',
+      // Review I-2: the server refuses an app that does not connect relay only.
+      'update-needed': 'Update the app to join calls with vendors.',
       partner: 'Not available.'
     }
     this.teardown()
