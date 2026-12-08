@@ -40,6 +40,13 @@ vi.mock('../../../services/mailboxes/app-permission.js', () => ({
     checked_at: '2026-12-08T00:00:00.000Z'
   }))
 }))
+const notes = vi.hoisted(() => ({ calls: [] as Array<{ subject: string; message: string }> }))
+vi.mock('../../../services/mailboxes/run.js', async (orig) => ({
+  ...(await orig<typeof import('../../../services/mailboxes/run.js')>()),
+  notifyMailboxAdmins: vi.fn(async (_app: unknown, note: { subject: string; message: string }) => {
+    notes.calls.push(note)
+  })
+}))
 const checks = vi.hoisted(() => ({ calls: [] as unknown[] }))
 vi.mock('../../../services/mailboxes/connect.js', () => ({
   checkMailboxAccess: vi.fn(async (_deps: unknown, args: { mailbox: string; mode: string }) => {
@@ -58,8 +65,18 @@ vi.mock('../../../services/mailboxes/connect.js', () => ({
 const { db } = (await import('../../../db/index.js')) as unknown as { db: Knex }
 const { up } = await import('../../../db/migrations/601_mailbox_connections.js')
 const { mailboxRoutes } = await import('../../../routes/mailboxes.js')
+const { logActivity } = await import('../../../services/activity.js')
 
-type Who = 'admin' | 'member' | 'masquerade' | 'api-key' | 'token' | 'mcp'
+type Who =
+  | 'admin'
+  | 'member'
+  | 'masquerade'
+  | 'api-key'
+  | 'token'
+  | 'mcp'
+  | 'key-sim'
+  | 'device'
+  | 'oauth'
 type Session = Record<string, unknown>
 const sessions: Session[] = []
 
@@ -71,8 +88,16 @@ async function buildApp() {
     const r = req as unknown as Record<string, unknown>
     r.user = { id: '11111111-1111-4111-8111-111111111111', account_kind: null }
     r.isAdmin = who !== 'member'
-    r.authMethod = who === 'token' ? 'token' : who === 'masquerade' ? 'masquerade' : 'session'
+    r.authMethod =
+      who === 'token' || who === 'device' || who === 'oauth' || who === 'masquerade'
+        ? who
+        : 'session'
     if (who === 'masquerade') r.masqueradeAdminId = 'admin-2'
+    // A run-as key (nvq_) is a session-shaped caller acting as someone else.
+    if (who === 'key-sim') {
+      r.apiKeySimulatedId = 9
+      r.masqueradeAdminId = 'admin-2'
+    }
     if (who === 'api-key') r.apiKeyId = 7
     if (who === 'mcp') r.mcpInner = true
     const s: Session = {}
@@ -87,6 +112,12 @@ async function buildApp() {
 let app: Awaited<ReturnType<typeof buildApp>>
 beforeAll(async () => {
   await up(db)
+  await db.schema.createTable('nivaro_settings_overrides', (t) => {
+    t.increments('id')
+    t.string('instance_key', 100)
+    t.text('data')
+    t.timestamp('updated_at')
+  })
   app = await buildApp()
 })
 afterAll(async () => {
@@ -100,6 +131,9 @@ beforeEach(async () => {
   process.env.MAILBOX_APP_ALLOWLIST = 'shared@example.com, other@example.com'
   sessions.length = 0
   checks.calls.length = 0
+  notes.calls.length = 0
+  vi.mocked(logActivity).mockClear()
+  await db('nivaro_settings_overrides').del()
   await db('nivaro_mailbox_messages').del()
   await db('nivaro_mailbox_connections').del()
 })
@@ -350,5 +384,173 @@ describe('app mode, Check access, switching', () => {
     expect(
       (await app.inject({ method: 'POST', url: `/mailboxes/${id}/disconnect` })).statusCode
     ).toBe(404)
+  })
+})
+
+describe('PUT /app-allowlist (the stored list)', () => {
+  const put = (payload: unknown, who: Who = 'admin') =>
+    app.inject({
+      method: 'PUT',
+      url: '/mailboxes/app-allowlist',
+      headers: { 'x-who': who },
+      payload: payload as object
+    })
+  beforeEach(() => {
+    delete process.env.MAILBOX_APP_ALLOWLIST
+  })
+
+  it('refused for anyone but an admin on their own browser session', async () => {
+    for (const who of [
+      'masquerade',
+      'api-key',
+      'token',
+      'mcp',
+      'key-sim',
+      'device',
+      'oauth'
+    ] as const) {
+      const res = await put({ app_allowlist: [MB] }, who)
+      expect(res.statusCode, who).toBe(403)
+      expect(res.json().code, who).toBe('OWN_SESSION_ONLY')
+    }
+    expect((await put({ app_allowlist: [MB] }, 'member')).statusCode).toBe(403)
+    expect(await db('nivaro_settings_overrides').count({ n: '*' })).toEqual([{ n: 0 }])
+    expect(logActivity).not.toHaveBeenCalled()
+    expect(notes.calls).toHaveLength(0)
+  })
+
+  it('refused in Nivaro Cloud (404) and on a Hub shared deployment (409)', async () => {
+    process.env.CLOUD_META_DB_URL = 'mssql://meta'
+    const cloud = await put({ app_allowlist: [MB] })
+    expect(cloud.statusCode).toBe(404)
+    expect(cloud.json().code).toBe('MAILBOXES_UNAVAILABLE')
+    delete process.env.CLOUD_META_DB_URL
+    process.env.HUB_SHARED_DEPLOYMENT = 'shared-1'
+    const shared = await put({ app_allowlist: [MB] })
+    expect(shared.statusCode).toBe(409)
+    expect(shared.json().code).toBe('APP_MODE_UNAVAILABLE')
+    expect(await db('nivaro_settings_overrides').count({ n: '*' })).toEqual([{ n: 0 }])
+  })
+
+  it('409 ENV_OWNS_ALLOWLIST while the env sets the list; the card is told it is read-only', async () => {
+    process.env.MAILBOX_APP_ALLOWLIST = 'env@example.com'
+    const res = await put({ app_allowlist: [MB] })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().code).toBe('ENV_OWNS_ALLOWLIST')
+    const status = (await app.inject({ url: '/mailboxes' })).json().data
+    expect(status.app_allowlist).toEqual(['env@example.com'])
+    expect(status.app_allowlist_state).toMatchObject({
+      source: 'env',
+      locked: true,
+      env_name: 'MAILBOX_APP_ALLOWLIST'
+    })
+  })
+
+  it('env set but naming no valid mailbox: app mode off over a stored list, saves still 409', async () => {
+    await put({ app_allowlist: [MB] })
+    process.env.MAILBOX_APP_ALLOWLIST = '*@example.com, not-an-address'
+    const res = await put({ app_allowlist: ['two@example.com'] })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().code).toBe('ENV_OWNS_ALLOWLIST')
+    const add = await app.inject({
+      method: 'POST',
+      url: '/mailboxes',
+      payload: { mailbox: MB, auth_mode: 'app' }
+    })
+    expect(add.statusCode).toBe(403)
+    expect(add.json().error).toMatch(/set but names no valid mailbox, so app permission is off/)
+    const status = (await app.inject({ url: '/mailboxes' })).json().data
+    expect(status.app_allowlist).toEqual([])
+    expect(status.app_allowlist_state).toMatchObject({
+      source: 'env',
+      env_no_valid: true,
+      env_invalid: ['*@example.com', 'not-an-address'],
+      stored: ['shared@example.com']
+    })
+  })
+
+  it('validates every entry and the length', async () => {
+    const bad = await put({
+      app_allowlist: ['ok@example.com', '*@example.com', 'two@a.com,b@a.com']
+    })
+    expect(bad.statusCode).toBe(400)
+    expect(bad.json()).toMatchObject({
+      code: 'ALLOWLIST_INVALID',
+      invalid: ['*@example.com', 'two@a.com,b@a.com']
+    })
+    const long = await put({
+      app_allowlist: Array.from({ length: 21 }, (_, i) => `m${i}@example.com`)
+    })
+    expect(long.json().code).toBe('ALLOWLIST_TOO_LONG')
+    expect((await put({})).statusCode).toBe(400)
+    expect(await db('nivaro_settings_overrides').count({ n: '*' })).toEqual([{ n: 0 }])
+  })
+
+  it('saves, logs before → after, tells every admin, and feeds app mode', async () => {
+    const res = await put({ app_allowlist: [MB, 'shared@example.com', 'Two@Example.com'] })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().data).toMatchObject({
+      added: ['shared@example.com', 'two@example.com'],
+      removed: [],
+      stops_reading: [],
+      state: { source: 'setting', list: ['shared@example.com', 'two@example.com'] }
+    })
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'mailbox-allowlist',
+        collection: 'nivaro_settings_overrides',
+        comment:
+          "Mailboxes the app's own permission may read: none → shared@example.com, two@example.com"
+      })
+    )
+    expect(notes.calls).toHaveLength(1)
+    expect(notes.calls[0].message).toMatch(/added shared@example\.com, two@example\.com/)
+    // The stored list is what app mode now allows.
+    const add = await app.inject({
+      method: 'POST',
+      url: '/mailboxes',
+      payload: { mailbox: MB, auth_mode: 'app' }
+    })
+    expect(add.statusCode).toBe(200)
+    const outside = await app.inject({
+      method: 'POST',
+      url: '/mailboxes/check',
+      payload: { mailbox: 'ceo@example.com', auth_mode: 'app' }
+    })
+    expect(outside.statusCode).toBe(403)
+    expect(outside.json().error).toMatch(/not on the list of mailboxes/)
+    const status = (await app.inject({ url: '/mailboxes' })).json().data
+    expect(status.app_allowlist).toEqual(['shared@example.com', 'two@example.com'])
+    expect(status.app_allowlist_state).toMatchObject({ source: 'setting', locked: false })
+  })
+
+  it('removing a mailbox an app-mode connection reads says it stops; no change = no log', async () => {
+    await put({ app_allowlist: [MB, 'two@example.com'] })
+    await db('nivaro_mailbox_connections').insert({
+      mailbox_address: 'shared@example.com',
+      auth_mode: 'app',
+      enabled: true
+    })
+    vi.mocked(logActivity).mockClear()
+    notes.calls.length = 0
+    const same = await put({
+      app_allowlist: ['shared@example.com', 'two@example.com'],
+      base: ['shared@example.com', 'two@example.com']
+    })
+    expect(same.statusCode).toBe(200)
+    expect(logActivity).not.toHaveBeenCalled()
+    expect(notes.calls).toHaveLength(0)
+    const stale = await put({ app_allowlist: ['two@example.com'], base: ['two@example.com'] })
+    expect(stale.statusCode).toBe(409)
+    expect(stale.json().code).toBe('ALLOWLIST_STALE')
+    const res = await put({
+      app_allowlist: ['two@example.com'],
+      base: ['shared@example.com', 'two@example.com']
+    })
+    expect(res.json().data).toMatchObject({
+      removed: ['shared@example.com'],
+      stops_reading: ['shared@example.com']
+    })
+    expect(notes.calls[0].message).toMatch(/No longer read: shared@example\.com/)
   })
 })

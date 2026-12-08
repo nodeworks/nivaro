@@ -6,6 +6,7 @@ import {
   DERIVED_TABLES,
   diffSnapshots,
   hashRow,
+  keptRowValue,
   RUNTIME_TABLES,
   redactRow,
   restoreInstanceOverrides,
@@ -374,5 +375,77 @@ describe('nivaro_settings_overrides.data keeps the push relay key out of snapsho
       String(restoreRedactedValue('nivaro_settings_overrides', 'data', snap, live))
     )
     expect(noUrl.mobile_push.relay_url).toBeUndefined()
+  })
+})
+
+describe('nivaro_settings_overrides.data: the app-permission mailbox list is instance-owned', () => {
+  const live = JSON.stringify({
+    smtp_host: 'live.example',
+    mailboxes: { app_allowlist: ['live@example.com'] }
+  })
+
+  it('snapshots leave mailboxes out', () => {
+    const row = redactRow('nivaro_settings_overrides', { instance_key: 'p', data: live })
+    expect(JSON.parse(String(row.data))).toEqual({ smtp_host: 'live.example' })
+  })
+
+  it('a restore point holding a different list leaves the live list unchanged', () => {
+    const snap = JSON.stringify({
+      smtp_host: 'old.example',
+      mailboxes: { app_allowlist: ['old@example.com', 'other@example.com'] }
+    })
+    const out = JSON.parse(
+      String(restoreRedactedValue('nivaro_settings_overrides', 'data', snap, live))
+    )
+    expect(out).toEqual({
+      smtp_host: 'old.example',
+      mailboxes: { app_allowlist: ['live@example.com'] }
+    })
+  })
+
+  it('never adds a list the live row does not hold, never removes one it does', () => {
+    const snap = JSON.stringify({ a: 1, mailboxes: { app_allowlist: ['old@example.com'] } })
+    const added = JSON.parse(
+      String(restoreRedactedValue('nivaro_settings_overrides', 'data', snap, '{"b":2}'))
+    )
+    expect(added).toEqual({ a: 1 })
+    const noRow = JSON.parse(
+      String(restoreRedactedValue('nivaro_settings_overrides', 'data', snap, null))
+    )
+    expect(noRow).toEqual({ a: 1 })
+    // A snapshot without mailboxes (or with no row data at all) keeps the live list.
+    const kept = JSON.parse(
+      String(restoreRedactedValue('nivaro_settings_overrides', 'data', '{"a":1}', live))
+    )
+    expect(kept.mailboxes).toEqual({ app_allowlist: ['live@example.com'] })
+    const nullSnap = JSON.parse(
+      String(restoreRedactedValue('nivaro_settings_overrides', 'data', null, live))
+    )
+    expect(nullSnap).toEqual({ mailboxes: { app_allowlist: ['live@example.com'] } })
+    // Never NULL (data is NOT NULL, migration 269): nothing left = '{}'.
+    expect(restoreRedactedValue('nivaro_settings_overrides', 'data', null, '{"b":2}')).toBe('{}')
+    expect(restoreRedactedValue('nivaro_settings_overrides', 'data', 'not json', null)).toBe('{}')
+  })
+
+  it('keptRowValue: null when nothing must be kept, else the kept parts and their snapshot form', () => {
+    expect(keptRowValue('nivaro_settings_overrides', 'data', '{"smtp_host":"x"}')).toBeNull()
+    expect(keptRowValue('nivaro_settings_overrides', 'data', null)).toBeNull()
+    expect(keptRowValue('nivaro_external_apis', 'instance_overrides', '{}')).toBeNull()
+    const list = keptRowValue('nivaro_settings_overrides', 'data', live)
+    expect(JSON.parse(String(list?.write))).toEqual({
+      mailboxes: { app_allowlist: ['live@example.com'] }
+    })
+    expect(list?.redacted).toBe('{}')
+    const relay = keptRowValue(
+      'nivaro_settings_overrides',
+      'data',
+      JSON.stringify({ a: 1, mobile_push: { relay_key: 'K', relay_url: 'https://r.example' } })
+    )
+    expect(JSON.parse(String(relay?.write))).toEqual({
+      mobile_push: { relay_key: 'K', relay_url: 'https://r.example' }
+    })
+    expect(JSON.parse(String(relay?.redacted))).toEqual({
+      mobile_push: { relay_url: 'https://r.example' }
+    })
   })
 })

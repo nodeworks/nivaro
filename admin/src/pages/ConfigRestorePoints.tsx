@@ -35,6 +35,8 @@ interface RowChange {
   op: Op
   label: string | null
   fields: Array<{ field: string; now: unknown; was: unknown }>
+  /** Not deleted: cleared to the settings this instance keeps (mailbox list, push relay). */
+  reason?: 'keep_instance_parts'
 }
 
 interface TablePlan {
@@ -248,9 +250,19 @@ function PlanTableRow({
               className='rounded border border-slate-200 bg-white p-2 dark:border-border dark:bg-card'
             >
               <p className='mb-1 flex flex-wrap items-baseline gap-2 text-[11px]'>
-                <span className={cn('font-semibold', OP[row.op].cls)}>{OP[row.op].label}</span>
+                <span className={cn('font-semibold', OP[row.op].cls)}>
+                  {row.reason === 'keep_instance_parts'
+                    ? 'Clear, keep this instance’s own'
+                    : OP[row.op].label}
+                </span>
                 <span className='font-mono text-muted-foreground'>#{row.key}</span>
                 {row.label && <span className='truncate'>{row.label}</span>}
+                {row.reason === 'keep_instance_parts' && (
+                  <span className='text-muted-foreground'>
+                    Not in the restore point. Its settings are cleared; the app mailbox list and the
+                    phone push relay stay (or the row is removed if it holds neither).
+                  </span>
+                )}
               </p>
               {row.fields.length > 0 && (
                 <div className='grid grid-cols-1 gap-x-2 gap-y-0.5 sm:grid-cols-[minmax(90px,140px)_1fr_1fr]'>

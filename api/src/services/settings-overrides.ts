@@ -85,7 +85,10 @@ export const INSTANCE_RESERVED_KEYS = [
   // Export row caps + background runs per person (services/export-limits.ts).
   'export_limits',
   // Inbound mail (services/inbound-mail/settings.ts): on/off, live | dry run, which mailbox.
-  'inbound_mail'
+  'inbound_mail',
+  // Connected mailboxes (services/mailboxes/allowlist.ts): { app_allowlist } — the mailboxes the
+  // app's own permission may read when env MAILBOX_APP_ALLOWLIST is not set.
+  'mailboxes'
 ] as const
 
 export function withoutReservedKeys(map: Record<string, unknown>): Record<string, unknown> {

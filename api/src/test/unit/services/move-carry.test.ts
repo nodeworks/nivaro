@@ -209,3 +209,15 @@ describe('keeping the env mail settings', () => {
     expect(dataOf('pool-a')?.smtp_pass).toBe('pw')
   })
 })
+
+describe('the app-permission mailbox list is never carried', () => {
+  it('mergeCarried leaves the target mailboxes key as it is (absent stays absent)', () => {
+    const source = { smtp_host: 'relay', mailboxes: { app_allowlist: ['a@example.com'] } }
+    const absent = carry.mergeCarried(source, {})
+    expect(absent.data).toEqual({ smtp_host: 'relay' })
+    expect(absent.keys).toEqual(['smtp_host'])
+    const held = carry.mergeCarried(source, { mailboxes: { app_allowlist: ['b@example.com'] } })
+    expect(held.data.mailboxes).toEqual({ app_allowlist: ['b@example.com'] })
+    expect(held.differed).toEqual([])
+  })
+})

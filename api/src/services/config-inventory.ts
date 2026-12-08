@@ -618,9 +618,18 @@ export function restoreInstanceOverrides(snapshotValue: unknown, currentValue: u
 }
 
 /**
+ * Keys of `nivaro_settings_overrides.data` that belong to THIS instance and are written only by
+ * their own route, never by a restore, a config file apply or any import: `mailboxes` (the
+ * app-permission mailbox list, services/mailboxes/allowlist.ts — a security boundary). Snapshots
+ * leave them out; a restore takes them from the live row whole (never adds, changes or removes).
+ */
+export const INSTANCE_OWNED_OVERRIDE_KEYS = ['mailboxes'] as const
+
+/**
  * `nivaro_settings_overrides.data` without the push relay key (`mobile_push.relay_key`, a bearer
- * credential for THIS instance at the relay). Everything else in the row stays. A value that is
- * not a JSON object is dropped whole. Text in, text out; an object stays an object.
+ * credential for THIS instance at the relay) and without the instance-owned keys
+ * (INSTANCE_OWNED_OVERRIDE_KEYS). Everything else in the row stays. A value that is not a JSON
+ * object is dropped whole. Text in, text out; an object stays an object.
  */
 export function redactSettingsOverrides(v: unknown): unknown {
   if (v === null || v === undefined) return v
@@ -632,19 +641,22 @@ export function redactSettingsOverrides(v: unknown): unknown {
     delete mp.relay_key
     out.mobile_push = mp
   }
+  for (const k of INSTANCE_OWNED_OVERRIDE_KEYS) delete out[k]
   return typeof v === 'string' ? JSON.stringify(out) : out
 }
 
 /**
  * What a restore writes for `nivaro_settings_overrides.data`: the snapshot's plain parts with
  * `mobile_push.relay_key` and `relay_url` taken from the CURRENT live row (never from the
- * snapshot, even if an uploaded file carries them). Always JSON text, or null.
+ * snapshot, even if an uploaded file carries them), and every instance-owned key
+ * (INSTANCE_OWNED_OVERRIDE_KEYS) exactly as the live row holds it — the snapshot's copy is
+ * dropped, a live one is kept even when the snapshot has no row data at all. Always JSON text,
+ * never null (the column is NOT NULL, migration 269): `{}` when nothing is left.
  */
 export function restoreSettingsOverrides(snapshotValue: unknown, currentValue: unknown): unknown {
-  if (snapshotValue === null || snapshotValue === undefined) return null
-  const snap = jsonObject(snapshotValue)
-  if (!snap) return null
-  const out: Record<string, unknown> = { ...snap }
+  const snap =
+    snapshotValue === null || snapshotValue === undefined ? undefined : jsonObject(snapshotValue)
+  const out: Record<string, unknown> = { ...(snap ?? {}) }
   const mp: Record<string, unknown> = isObj(out.mobile_push) ? { ...out.mobile_push } : {}
   // The key and the url it is sent to travel together, and only from the live row: a snapshot
   // naming another relay_url must never receive this instance's key.
@@ -658,6 +670,10 @@ export function restoreSettingsOverrides(snapshotValue: unknown, currentValue: u
   if (typeof liveUrl === 'string' && liveUrl) mp.relay_url = liveUrl
   if (Object.keys(mp).length) out.mobile_push = mp
   else delete out.mobile_push
+  for (const k of INSTANCE_OWNED_OVERRIDE_KEYS) {
+    if (cur && cur[k] !== undefined) out[k] = cur[k]
+    else delete out[k]
+  }
   return JSON.stringify(out)
 }
 
@@ -674,6 +690,37 @@ const VALUE_REDACTED: Record<
   nivaro_settings_overrides: {
     data: { redact: redactSettingsOverrides, restore: restoreSettingsOverrides }
   }
+}
+
+/**
+ * Columns whose live value may hold parts a restore never removes (instance-owned keys, the push
+ * relay key and url). Today: `nivaro_settings_overrides.data`. A restore that would DELETE such a
+ * row deletes it only when nothing in it must be kept (the old behaviour); otherwise it writes
+ * these columns back with the kept parts only (see keptRowValue).
+ */
+const KEEP_ROW_ON_RESTORE: Record<string, string[]> = { nivaro_settings_overrides: ['data'] }
+
+export function keptOnRestoreColumns(table: string): string[] {
+  return KEEP_ROW_ON_RESTORE[table] ?? []
+}
+
+/**
+ * For one kept column of a live row a restore would delete: null when the live value holds
+ * nothing that must be kept (the row may be deleted), else `{ write, redacted }` — the value a
+ * restore writes (kept parts only, JSON text) and its snapshot (redacted) form, which a planner
+ * compares with the live snapshot so a row already down to its kept parts plans nothing.
+ */
+export function keptRowValue(
+  table: string,
+  column: string,
+  liveRaw: unknown
+): { write: unknown; redacted: unknown } | null {
+  const r = VALUE_REDACTED[table]?.[column]
+  if (!r || !KEEP_ROW_ON_RESTORE[table]?.includes(column)) return null
+  const write = r.restore(undefined, liveRaw)
+  const o = jsonObject(write)
+  if (!o || Object.keys(o).length === 0) return null
+  return { write, redacted: r.redact(write) }
 }
 
 /** Whether a column is redacted by value (its credential parts come back from the live row). */

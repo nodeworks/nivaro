@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   appModeRefusal,
+  envAllowlist,
   mailboxAppRegistration,
+  resolveAllowlist,
   separateAppRegistration
 } from '../../../services/mailboxes/allowlist.js'
 import {
@@ -154,16 +156,27 @@ describe('app mode reach', () => {
 })
 
 describe('app mode: where it is allowed, and with which registration', () => {
+  const state = (env: NodeJS.ProcessEnv, stored: string[] = []) =>
+    resolveAllowlist(stored, envAllowlist(env), {
+      shared: !!env.HUB_SHARED_DEPLOYMENT,
+      cloud: false
+    })
+
   it('refused on a Hub shared deployment, even for a listed mailbox', () => {
     const env = { HUB_SHARED_DEPLOYMENT: 'shared-1', MAILBOX_APP_ALLOWLIST: 'portal@example.com' }
-    expect(appModeRefusal('portal@example.com', env)).toMatch(/shared deployment/)
+    expect(appModeRefusal('portal@example.com', state(env, ['portal@example.com']))).toMatch(
+      /shared deployment/
+    )
   })
 
   it('an empty allowlist refuses; a listed mailbox is allowed; others refused', () => {
-    expect(appModeRefusal('portal@example.com', {})).toMatch(/names no mailbox/)
+    expect(appModeRefusal('portal@example.com', state({}))).toMatch(/no mailbox is listed/)
     const env = { MAILBOX_APP_ALLOWLIST: 'portal@example.com' }
-    expect(appModeRefusal('Portal@Example.com', env)).toBeNull()
-    expect(appModeRefusal('other@example.com', env)).toMatch(/not in this server/)
+    expect(appModeRefusal('Portal@Example.com', state(env))).toBeNull()
+    expect(appModeRefusal('other@example.com', state(env))).toMatch(/not in this server/)
+    expect(appModeRefusal('other@example.com', state({}, ['portal@example.com']))).toMatch(
+      /not on the list of mailboxes/
+    )
   })
 
   it('a separate registration is used only when BOTH its id and secret are set', async () => {
