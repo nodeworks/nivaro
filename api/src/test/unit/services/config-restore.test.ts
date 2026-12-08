@@ -577,6 +577,107 @@ describe('applyTablePlans — external API instance_overrides (redacted by value
   })
 })
 
+describe('applyTablePlans — nivaro_settings_overrides keeps the live mailbox list', () => {
+  const tableCols = new Map<string, TableColumns>([
+    [
+      'nivaro_settings_overrides',
+      cols({ id: { type: 'int', identity: true }, instance_key: {}, data: {} })
+    ]
+  ])
+  const liveRaw = {
+    id: 3,
+    instance_key: 'production',
+    data: JSON.stringify({
+      smtp_host: 'live.example',
+      mailboxes: { app_allowlist: ['live@example.com'] }
+    })
+  }
+  const snapRaw = {
+    id: 3,
+    instance_key: 'production',
+    data: JSON.stringify({
+      smtp_host: 'old.example',
+      mailboxes: { app_allowlist: ['old@example.com'] }
+    })
+  }
+  const redacted = (raw: Record<string, unknown>): Record<string, SnapshotRow> => {
+    const data = redactRow('nivaro_settings_overrides', raw)
+    return { '3': { hash: hashRow(data), data } }
+  }
+  function fakeTrx(writes: Array<{ sql: string; b: unknown[] }>) {
+    const trx = (() => {
+      throw new Error('raw only')
+    }) as unknown as Parameters<typeof applyTablePlans>[0]
+    ;(trx as unknown as { raw: (sql: string, b?: unknown[]) => Promise<unknown> }).raw = async (
+      sql: string,
+      b: unknown[] = []
+    ) => {
+      if (/XACT_STATE/.test(sql)) return [{ s: 1 }]
+      writes.push({ sql, b })
+      if (/SELECT \[data\] FROM \[nivaro_settings_overrides\] WITH \(UPDLOCK/.test(sql))
+        return [{ data: liveRaw.data }]
+      return /UPDATE/.test(sql) ? [{ n: 1 }] : []
+    }
+    return trx
+  }
+
+  it('a restore point holding a different list leaves the live list unchanged', async () => {
+    const target = { nivaro_settings_overrides: redacted(snapRaw) }
+    const live = { nivaro_settings_overrides: redacted(liveRaw) }
+    expect(JSON.stringify(target)).not.toContain('old@example.com')
+    const plan = planTable(
+      'nivaro_settings_overrides',
+      target.nivaro_settings_overrides,
+      live.nivaro_settings_overrides,
+      tableCols.get('nivaro_settings_overrides') as TableColumns,
+      { deletes: true }
+    )
+    expect(plan.ops).toEqual([expect.objectContaining({ op: 'update', fields: ['data'] })])
+    const writes: Array<{ sql: string; b: unknown[] }> = []
+    await applyTablePlans(fakeTrx(writes), [plan], target, live, tableCols, [])
+    const upd = writes.find((w) => /UPDATE \[nivaro_settings_overrides\]/.test(w.sql))
+    expect(JSON.parse(String(upd?.b[0]))).toEqual({
+      smtp_host: 'old.example',
+      mailboxes: { app_allowlist: ['live@example.com'] }
+    })
+  })
+
+  it('a row the restore point does not have is not deleted: only its kept parts stay', async () => {
+    const live = { nivaro_settings_overrides: redacted(liveRaw) }
+    const plan = planTable(
+      'nivaro_settings_overrides',
+      {},
+      live.nivaro_settings_overrides,
+      tableCols.get('nivaro_settings_overrides') as TableColumns,
+      { deletes: true }
+    )
+    expect(plan.deletes).toBe(0)
+    expect(plan.ops).toEqual([expect.objectContaining({ op: 'update', fields: ['data'] })])
+    const writes: Array<{ sql: string; b: unknown[] }> = []
+    await applyTablePlans(fakeTrx(writes), [plan], {}, live, tableCols, [])
+    expect(writes.some((w) => /DELETE/.test(w.sql))).toBe(false)
+    const upd = writes.find((w) => /UPDATE \[nivaro_settings_overrides\]/.test(w.sql))
+    expect(JSON.parse(String(upd?.b[0]))).toEqual({
+      mailboxes: { app_allowlist: ['live@example.com'] }
+    })
+    // Once down to its kept parts, the row plans nothing on the next restore.
+    const after = {
+      '3': {
+        hash: 'x',
+        data: redactRow('nivaro_settings_overrides', { ...liveRaw, data: String(upd?.b[0]) })
+      }
+    }
+    const again = planTable(
+      'nivaro_settings_overrides',
+      {},
+      after,
+      tableCols.get('nivaro_settings_overrides') as TableColumns,
+      { deletes: true }
+    )
+    expect(again.ops).toEqual([])
+  })
+})
+
 describe('idsToPrune', () => {
   it('keeps the newest N per trigger kind — nightly rows never push out deploy points', () => {
     const list: Array<{ id: number; trigger: string }> = []

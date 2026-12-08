@@ -63,8 +63,10 @@ import {
   buildConfigSnapshot,
   type ConfigSnapshot,
   classifyTables,
+  hasPlainParts,
   isRedactedColumn,
   isValueRedactedColumn,
+  keptOnRestoreColumns,
   restoreRedactedValue,
   type SnapshotRow
 } from './config-inventory.js'
@@ -260,6 +262,17 @@ export function planTable(
       if (scope && !scope.has(key)) continue
       if (key.startsWith('#')) {
         skippedKeyless++
+        continue
+      }
+      // A row holding parts a restore must never remove (nivaro_settings_overrides: the
+      // instance-owned keys and the push relay key) is not deleted: its kept columns are written
+      // back with only those parts (applyTablePlans reads them from the live row under lock).
+      const kept = keptOnRestoreColumns(table).filter((c) => writableColumn(table, c, cols))
+      if (kept.length > 0) {
+        const fields = kept.filter((c) => hasPlainParts(row.data[c]))
+        if (fields.length > 0)
+          ops.push({ op: 'update', key, live_hash: row.hash, target_hash: null, fields })
+        else unchanged++
         continue
       }
       ops.push({ op: 'delete', key, live_hash: row.hash, target_hash: null, fields: [] })

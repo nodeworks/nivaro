@@ -1,4 +1,5 @@
 import { db } from '../db/index.js'
+import { INSTANCE_OWNED_OVERRIDE_KEYS } from './config-inventory.js'
 import { isMultiTenant } from './deployment-mode.js'
 import { encryptValue, isEncrypted } from './encryption.js'
 import { instanceKey } from './instance-key.js'
@@ -62,6 +63,9 @@ export function mergeCarried(
   const keys: string[] = []
   const differed: string[] = []
   for (const [k, v] of Object.entries(source)) {
+    // Instance-owned keys (the app-permission mailbox list) are written only by their own route
+    // on the instance that reads them: a move never adds or changes them on the target.
+    if ((INSTANCE_OWNED_OVERRIDE_KEYS as readonly string[]).includes(k)) continue
     if (blank(v)) continue
     if (blank(target[k])) {
       data[k] = v

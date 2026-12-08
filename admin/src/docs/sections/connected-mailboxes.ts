@@ -39,7 +39,7 @@ export const connectedMailboxesDocs: DocSection = {
       type: 'ul',
       items: [
         'One mailbox address per entry: no wildcards, no lists, at most 254 characters, at most 20 entries; addresses are stored lower-case and duplicates are folded.',
-        'Kept per environment, in this instance’s own settings (`mailboxes` key of `nivaro_settings_overrides`): it is never copied by a promotion, and an environment refresh keeps the target’s own list.',
+        'Kept per environment, in this instance’s own settings (`mailboxes` key of `nivaro_settings_overrides`): it is never copied by a promotion, an environment refresh keeps the target’s own list, and a restore point, a config file apply or a Hub move never adds, changes or removes it (restore points do not hold it). Only the save on this card changes it.',
         'Only an administrator signed in as themselves in the browser may change it — never View-as, a run-as or named API key, a static token, a phone, a connected app or an MCP tool call (403 OWN_SESSION_ONLY).',
         'Adding a mailbox widens what the app reads, so every change is written to the activity log (the list before and after, action `mailbox-allowlist`) and every administrator is notified.',
         'Removing a mailbox that is read with the app’s permission stops it at its next read on every server; the card says so before you save and shows “Not read” on that mailbox’s row. Switch it to a signed-in account, or list it again, to read it.',
