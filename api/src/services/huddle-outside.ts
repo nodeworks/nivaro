@@ -27,15 +27,24 @@ import { currentTenantKey } from './tenant-rooms.js'
  * This instance's tag in the LiveKit room names of outside huddles (huddle-sfu.ts
  * outsideSfuRoomName): a keyed hash of the deployment's own SESSION_SECRET and instance key, so
  * two environments sharing one vendor media server never name — or close — each other's rooms,
- * and the tag says nothing about either. On a multi-tenant deployment (a Hub shared deployment
+ * and the tag says nothing about either. The deployment's own addresses (ADMIN_URL, PUBLIC_URL)
+ * are folded in too (review N-3). On a multi-tenant deployment (a Hub shared deployment
  * serves many apps from one process; cloud) the app's tenant key is folded in too (review M-2):
- * one app clearing or changing its outside server closes only its own calls. Self-hosted tags
- * are unchanged.
+ * one app clearing or changing its outside server closes only its own calls.
  */
 export function outsideRoomTag(): string {
   const app = isMultiTenant() ? `\u0000${currentTenantKey()}` : ''
+  // Review N-3: the deployment's own addresses too, so two environments that share a vendor
+  // media server AND a SESSION_SECRET and instance name still get different tags (each closes
+  // only its own rooms). Case and trailing slashes do not count.
+  const at = (u: unknown) =>
+    String(u ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\/+$/, '')
+  const where = `\u0000${at(config.ADMIN_URL)}\u0000${at(config.PUBLIC_URL)}`
   return createHmac('sha256', String(config.SESSION_SECRET ?? ''))
-    .update(`outside-sfu\u0000${instanceKey()}${app}`)
+    .update(`outside-sfu\u0000${instanceKey()}${where}${app}`)
     .digest('hex')
     .slice(0, 10)
 }
