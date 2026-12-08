@@ -11,6 +11,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
 import { type IceProbeResult, type IceServerDto, probeIce } from '@/lib/ice-probe'
+import { cn } from '@/lib/utils'
 import { HuddleTurnHealth } from './huddle-turn-health'
 
 /**
@@ -445,6 +446,23 @@ export function HuddleSettingsSection() {
                   <p className='mt-0.5 max-w-[70ch] text-[11.5px] text-slate-500 dark:text-muted-foreground'>
                     Calls with vendors always go through this server and its relay. Leave empty to
                     turn calls with vendors off.
+                  </p>
+                  <p
+                    className='mt-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-slate-600 dark:text-muted-foreground'
+                    data-outside-status={data?.outside_livekit_url ? 'on' : 'off'}
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'inline-block h-1.5 w-1.5 rounded-full',
+                        data?.outside_livekit_url
+                          ? 'bg-emerald-500'
+                          : 'bg-slate-300 dark:bg-slate-600'
+                      )}
+                    />
+                    {data?.outside_livekit_url
+                      ? 'Set up: calls with vendors use this server.'
+                      : 'Not set up: calls with vendors are off.'}
                   </p>
                 </div>
                 <Field

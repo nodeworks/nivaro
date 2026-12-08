@@ -1019,6 +1019,7 @@ const PARTNER_SECTIONS = [
   ['organisations', 'Organisations', 'Partner organisations, members and invites'],
   ['shares', 'Shares', 'Records shared by hand or by a flow'],
   ['activity', 'Activity', 'What partners did, per organisation'],
+  ['insights', 'Insights', 'Who is online, what each organisation did, sessions and crashes'],
   ['preview', 'Preview', 'See what an organisation would get'],
   ['settings', 'Settings', 'Name, front-end origin, second factor and partner role']
 ] as const
