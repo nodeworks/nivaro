@@ -42,7 +42,8 @@ import { currentTenantKey } from './tenant-rooms.js'
 export const OUTSIDE_RECONCILE_MAX_ROOMS = 50
 /** Unknown rooms of ours one sweep closes at most. */
 export const OUTSIDE_RECONCILE_MAX_CLOSE = 20
-/** Registered calls one sweep reads at most; above it unknown rooms are left alone that tick. */
+/** Registered calls one sweep reads at most (in turn when there are more, review N-1); a tick
+ *  that did not read them all leaves unknown rooms alone. */
 export const OUTSIDE_RECONCILE_MAX_KNOWN = 500
 /** An unknown room of ours younger than this is left alone (a huddle starting this instant). */
 export const OUTSIDE_UNKNOWN_ROOM_GRACE_S = 30
@@ -102,6 +103,7 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
   // Per app (appMap/appBox): one process of a Hub shared deployment serves many apps.
   const timers = appMap<string, ReturnType<typeof setTimeout>>()
   const cursor = appBox(() => 0)
+  const knownCursor = appBox(() => 0)
 
   async function reconcileOn(
     server: SfuServer,
@@ -202,25 +204,39 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     for (const old of deps.retired?.(server) ?? []) await closeOnRetired(old, out)
     if (!server) return out
     const members = [...new Set(await deps.registry.members())].sort()
-    const complete = members.length <= OUTSIDE_RECONCILE_MAX_KNOWN
+    // Review N-1: past the cap, each tick reads the next calls in turn (never the same first
+    // ones); such a tick never judges unknown rooms (it did not read every call).
+    let complete = members.length <= OUTSIDE_RECONCILE_MAX_KNOWN
+    const from = complete ? 0 : knownCursor.value % members.length
+    const window = complete
+      ? members
+      : [...members.slice(from), ...members.slice(0, from)].slice(0, OUTSIDE_RECONCILE_MAX_KNOWN)
+    knownCursor.value = complete ? 0 : from + window.length
     const expected = new Set<string>()
     const live: string[] = []
-    for (const room of members.slice(0, OUTSIDE_RECONCILE_MAX_KNOWN)) {
-      if (!OUTSIDE_ROOM_RE.test(room)) {
+    for (const room of window) {
+      try {
+        if (!OUTSIDE_ROOM_RE.test(room)) {
+          await deps.registry.remove(room)
+          continue
+        }
+        const session = await deps.session(room)
+        if (session) {
+          expected.add(outsideSfuRoomName(deps.tag(), deps.tenant(), room, session))
+          live.push(room)
+          continue
+        }
+        if ((await deps.peers(room)).length) continue
+        // Registered a moment ago (a join between its registry write and its session): kept.
+        const since = (await deps.registry.since?.(room)) ?? null
+        if (since !== null && now() - since < OUTSIDE_REGISTRY_FORGET_MS) continue
         await deps.registry.remove(room)
-        continue
+      } catch (err) {
+        // One call that cannot be read never stops the rest; it may own a room that would look
+        // unknown, so none is closed this tick.
+        complete = false
+        deps.warn({ err, room }, 'huddle: could not read an outside call; next tick')
       }
-      const session = await deps.session(room)
-      if (session) {
-        expected.add(outsideSfuRoomName(deps.tag(), deps.tenant(), room, session))
-        live.push(room)
-        continue
-      }
-      if ((await deps.peers(room)).length) continue
-      // Registered a moment ago (a join between its registry write and its session): kept.
-      const since = (await deps.registry.since?.(room)) ?? null
-      if (since !== null && now() - since < OUTSIDE_REGISTRY_FORGET_MS) continue
-      await deps.registry.remove(room)
     }
     if (live.length) await deps.registry.keep()
     // In turn: each tick starts where the last one stopped.
@@ -232,9 +248,13 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     cursor.value = start + batch.length
     const memo = new Map<string, Promise<boolean>>()
     for (const room of batch) {
-      const r = await reconcileOn(server, room, memo)
       out.rooms++
-      if (r.ok) out.removed += r.removed
+      try {
+        const r = await reconcileOn(server, room, memo)
+        if (r.ok) out.removed += r.removed
+      } catch (err) {
+        deps.warn({ err, room }, 'huddle: could not read an outside call; next tick')
+      }
     }
     let rooms: Array<{ name: string; created_s: number | null }>
     try {

@@ -7,8 +7,12 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../db/index.js', () => ({ db: () => ({}) }))
 
-const { createOutsideReconciler, OUTSIDE_RECONCILE_MAX_ROOMS, OUTSIDE_UNKNOWN_ROOM_GRACE_S } =
-  await import('./huddle-outside-reconcile.js')
+const {
+  createOutsideReconciler,
+  OUTSIDE_RECONCILE_MAX_KNOWN,
+  OUTSIDE_RECONCILE_MAX_ROOMS,
+  OUTSIDE_UNKNOWN_ROOM_GRACE_S
+} = await import('./huddle-outside-reconcile.js')
 const { outsideSfuRoomName } = await import('./huddle-sfu.js')
 
 const A = 'ch:out-aaaaaaaaaaaa'
@@ -232,6 +236,44 @@ describe('sweep (every 15 s, the leader only)', () => {
     expect(first.rooms).toBe(OUTSIDE_RECONCILE_MAX_ROOMS)
     await r.sweep()
     expect(new Set(w.removed).size).toBe(n)
+  })
+
+  it('past the per-tick read cap, each tick reads the next registered calls in turn (N-1)', async () => {
+    const w = world()
+    const n = OUTSIDE_RECONCILE_MAX_KNOWN + 10
+    const rooms = Array.from({ length: n }, (_, i) => `ch:out-${i.toString(16).padStart(12, '0')}`)
+    // The first ones are registered calls just starting (no session yet, kept); the last ten run,
+    // each with someone on the server who has no seat.
+    for (const room of rooms.slice(0, OUTSIDE_RECONCILE_MAX_KNOWN)) w.registry.add(room)
+    for (const room of rooms.slice(OUTSIDE_RECONCILE_MAX_KNOWN))
+      w.call(room, `S-${room}`, [['U-STAFF', `sock-${room}`]], [`U-GHOST#${room}`])
+    w.lk.set(nameOf(A, 'OLD'), { created_s: 1, ids: new Set() })
+    const deps = { ...w.deps, registry: { ...w.deps.registry, since: async () => NOW_S * 1000 } }
+    const r = createOutsideReconciler(deps)
+    await r.sweep()
+    await r.sweep()
+    expect(new Set(w.removed).size).toBe(10)
+    // Never judged whole: unknown rooms are left alone those ticks.
+    expect(w.deleted).toEqual([])
+  })
+
+  it('a Redis failure on one call is logged and the rest of the tick goes on (N-1)', async () => {
+    const w = world()
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-GHOST#a'])
+    w.call(B, 'S2', [['U-STAFF', 'sock2']], ['U-GHOST#b'])
+    w.lk.set(nameOf(B, 'OLD'), { created_s: 1, ids: new Set() })
+    const deps = {
+      ...w.deps,
+      session: async (room: string) => {
+        if (room === A) throw new Error('redis down')
+        return w.sessions.get(room) ?? null
+      }
+    }
+    await createOutsideReconciler(deps).sweep()
+    expect(w.removed).toEqual(['U-GHOST#b'])
+    expect(w.warns.join(' ')).toMatch(/could not read/)
+    // A call it could not read might own an unknown-looking room: none is closed that tick.
+    expect(w.deleted).toEqual([])
   })
 
   it('a failed room list logs and closes nothing; no server = nothing at all', async () => {
