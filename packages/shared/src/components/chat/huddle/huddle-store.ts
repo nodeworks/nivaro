@@ -191,6 +191,12 @@ type Listener = () => void
 
 export { ROOM_DELETED } from './huddle-sfu'
 
+/** The server says the call moved while it resolved the token (outside rooms): ask again. */
+function movedError(err: unknown): boolean {
+  const e = err as { status?: unknown; code?: unknown } | null
+  return e?.status === 409 && e.code === 'MOVED'
+}
+
 /**
  * The huddle:join payload. `relay: true` tells the server this client connects relay only when a
  * call's token says so (huddle-sfu.ts, `relay_only`): calls with vendors (outside rooms) refuse
@@ -540,7 +546,12 @@ class HuddleStore {
     this.sfu = null
     let session: SfuSession
     try {
-      const cfg = await this.fetchSfu(room, self)
+      const fetchSfu = this.fetchSfu
+      // M-b: a request that crossed a call move (409 MOVED) asks again once, quietly.
+      const cfg = await fetchSfu(room, self).catch((err) => {
+        if (!movedError(err)) throw err
+        return fetchSfu(room, self)
+      })
       if (this.state.room !== room || this.state.self !== self) return
       session = new SfuSession()
       this.sfu = session

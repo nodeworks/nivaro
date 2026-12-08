@@ -126,6 +126,26 @@ describe('the call moved to a fresh media room', () => {
     expect(huddleStore.getSnapshot().status).toBe('live')
   })
 
+  it('a token request that lost a move race (409 MOVED) asks again once, quietly (M-b)', async () => {
+    const { fetchSfu } = await liveOnSfu()
+    fetchSfu.mockRejectedValueOnce(
+      Object.assign(new Error('moved'), { status: 409, code: 'MOVED' })
+    )
+    sessions[0].events.onDisconnected(ROOM_DELETED)
+    await vi.waitFor(() => expect(sessions.length).toBe(2))
+    expect(fetchSfu).toHaveBeenCalledTimes(3)
+    expect(huddleStore.getSnapshot()).toMatchObject({ status: 'live', error: null })
+  })
+
+  it('only once: a second MOVED ends the call as before', async () => {
+    const { fetchSfu } = await liveOnSfu()
+    const moved = () => Object.assign(new Error('moved'), { status: 409, code: 'MOVED' })
+    fetchSfu.mockRejectedValueOnce(moved()).mockRejectedValueOnce(moved())
+    sessions[0].events.onDisconnected(ROOM_DELETED)
+    await vi.waitFor(() => expect(huddleStore.getSnapshot().status).toBe('error'))
+    expect(fetchSfu).toHaveBeenCalledTimes(3)
+  })
+
   it('any other disconnect still ends the call with its words', async () => {
     await liveOnSfu()
     sessions[0].events.onDisconnected(4)
