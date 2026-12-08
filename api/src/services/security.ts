@@ -21,6 +21,12 @@ export async function recordLogin(
   method: 'oidc' | 'password' | 'saml' | 'masquerade' | 'static_token',
   req: FastifyRequest
 ): Promise<void> {
+  // Inbound mail (migration 608): signing in with an email address proves it works — a bounced
+  // (or bounce-suppressed) address is cleared. Not for View-as or a static token.
+  if (method === 'oidc' || method === 'password' || method === 'saml')
+    void import('./inbound-mail/addresses.js')
+      .then((m) => m.clearBouncesOnSignIn(userId))
+      .catch(() => undefined)
   try {
     const ip = String(req.headers['x-forwarded-for'] ?? req.ip ?? '')
       .split(',')[0]

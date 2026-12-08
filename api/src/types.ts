@@ -213,6 +213,16 @@ declare module '@fastify/session' {
     returnTo?: string
     /** One-time directory connect in flight (Settings → Microsoft → Connect). */
     directoryConnect?: { state: string; redirectUri: string; returnTo: string }
+    /** One-time connected-mailbox sign-in in flight (Settings → Microsoft → Connected mailboxes):
+     *  PKCE verifier, the mailbox to read and the admin who started it. */
+    mailboxConnect?: {
+      state: string
+      verifier: string
+      redirectUri: string
+      returnTo: string
+      mailbox: string
+      userId: string
+    }
     /** Session policy (#665): first request this session was seen on (ms). */
     loginAt?: number
     /** Session policy (#665): newest authenticated request (ms). */

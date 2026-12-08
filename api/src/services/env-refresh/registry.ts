@@ -624,6 +624,51 @@ export const CORE_KEEPS: readonly EnvKeepEntry[] = [
     table: 'nivaro_teams_links',
     kind: 'table'
   },
+  {
+    source: 'core',
+    id: 'core:mailbox-connections',
+    label: 'Connected mailboxes',
+    reason:
+      'A mailbox connection reads mail as this environment’s sign-in; the source’s would read (and file) the source’s mailbox here.',
+    table: 'nivaro_mailbox_connections',
+    kind: 'table',
+    secret_columns: ['refresh_token']
+  },
+  {
+    source: 'core',
+    id: 'core:mail-inbound',
+    label: 'Inbound mail log',
+    reason:
+      'What this environment’s mailbox listener heard back about its OWN sends; the source’s rows name sends this environment never made.',
+    table: 'nivaro_mail_inbound',
+    kind: 'table'
+  },
+  {
+    source: 'core',
+    id: 'core:mail-sends',
+    label: 'Sent-email records (inbound mail matching)',
+    reason:
+      'The Message-IDs of THIS environment’s own sends: a reply or bounce is matched only to mail this environment sent, never to the source’s.',
+    table: 'nivaro_mail_sends',
+    kind: 'table'
+  },
+  {
+    source: 'core',
+    id: 'core:mail-address-status',
+    label: 'Bounced and suppressed addresses heard by the mailbox',
+    reason:
+      'What this environment’s own mailbox heard bounce; the source’s list names failures of mail this environment never sent.',
+    table: 'nivaro_mail_address_status',
+    kind: 'table'
+  },
+  {
+    source: 'core',
+    id: 'core:mailbox-messages',
+    label: 'Connected mailbox messages already handed over',
+    reason: 'Pairs with the kept mailbox connections: what this environment already filed.',
+    table: 'nivaro_mailbox_messages',
+    kind: 'table'
+  },
   ...(
     [
       'nivaro_runbook_queue',

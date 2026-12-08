@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { db } from '../../db/index.js'
 import { appBox } from '../app-state.js'
+import { hasCommentMetaColumn } from '../trackers/comment-badge.js'
 import { PartnerRefusal } from './errors.js'
 
 /**
@@ -138,6 +139,9 @@ export async function postPartnerThreadComment(input: {
   text: string
   replyTo?: string | null
   firstReplyOnly?: boolean
+  /** Stored on the comment (migration 532 `meta`; skipped on a database behind it), e.g. an
+   *  emailed reply's {"via":"email","email_key":…}. */
+  meta?: Record<string, unknown> | null
 }): Promise<PostedThreadComment> {
   const text = cleanCommentText(input.text)
   const thread = { collection: input.collection, item: String(input.item), orgId: input.orgId }
@@ -156,6 +160,7 @@ export async function postPartnerThreadComment(input: {
     text: storedForm(text),
     partner_org_id: thread.orgId,
     ...(replyTo !== null ? { reply_to: replyTo } : {}),
+    ...(input.meta && (await hasCommentMetaColumn()) ? { meta: JSON.stringify(input.meta) } : {}),
     created_at: now,
     updated_at: now
   }

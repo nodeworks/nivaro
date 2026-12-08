@@ -19,6 +19,23 @@ export type * from './flows.js'
 export type * from './help-videos.js'
 export type * from './hooks.js'
 export type * from './imports.js'
+export {
+  AUTHSERV_IDS_ENV,
+  authClauses,
+  authMethodClauses,
+  authMethodProperty,
+  authMethodResult,
+  authservIdOf,
+  DEFAULT_AUTHSERV_IDS,
+  EXCHANGE_ONLINE_AUTHSERV,
+  exchangeAuthAsInternal,
+  type MailHeaderLike,
+  type MailHeaders,
+  mailHeaderValues,
+  type TrustedAuthResults,
+  trustedAuthenticationResults,
+  trustedAuthservIds
+} from './mail-auth.js'
 export type * from './notifications.js'
 export type * from './obligations.js'
 export type * from './quality.js'

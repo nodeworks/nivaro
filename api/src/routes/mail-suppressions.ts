@@ -77,13 +77,23 @@ export async function mailSuppressionRoutes(app: FastifyInstance): Promise<void>
       const address = normalizeAddress(String(req.query.address ?? ''))
       if (!address.includes('@')) return reply.code(400).send({ error: 'address is required' })
       const row = await suppressionFor(address)
-      if (!row) return { data: { suppressed: false, reason: null, since: null, id: null } }
+      // Inbound mail (migration 608): a bounce report the mailbox heard ('bad' = bounced, still
+      // mailed; 'suppressed' = no longer mailed). Non-admins get the state and date only.
+      const { bounceFlagFor } = await import('../services/inbound-mail/addresses.js')
+      const flag = await bounceFlagFor(address).catch(() => null)
+      const bounce = flag
+        ? req.isAdmin
+          ? flag
+          : { status: flag.status, last_bounce_at: flag.last_bounce_at, last_reason: null }
+        : null
+      if (!row) return { data: { suppressed: false, reason: null, since: null, id: null, bounce } }
       // Non-admins learn only that the address bounces and since when; the
       // relay's reason text and the counts are admin detail.
       if (!req.isAdmin)
-        return { data: { suppressed: true, id: null, reason: null, since: row.first_seen } }
+        return { data: { suppressed: true, id: null, reason: null, since: row.first_seen, bounce } }
       return {
         data: {
+          bounce,
           suppressed: true,
           id: row.id,
           reason: row.reason,
@@ -101,6 +111,10 @@ export async function mailSuppressionRoutes(app: FastifyInstance): Promise<void>
     async (req, reply) => {
       const row = await clearSuppression(req.params.id, req.user?.id)
       if (!row) return reply.code(404).send({ error: 'Not found' })
+      // Inbound mail (migration 608): the address's bounce count starts over too.
+      await import('../services/inbound-mail/addresses.js')
+        .then((m) => m.clearBouncedAddress(row.address, 'admin', req.user?.id ?? null))
+        .catch(() => null)
       await logActivity({
         action: 'mail-suppression-clear',
         user: req.user?.id,

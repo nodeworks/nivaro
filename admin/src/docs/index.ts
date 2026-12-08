@@ -28,6 +28,7 @@ export * from './sections/chaos-report.js'
 export * from './sections/collaboration.js'
 export * from './sections/command-center.js'
 export * from './sections/config-review.js'
+export * from './sections/connected-mailboxes.js'
 export * from './sections/content-ops.js'
 export * from './sections/copying-records.js'
 export * from './sections/data-safety.js'
@@ -84,6 +85,7 @@ export * from './sections/hub-templates.js'
 export * from './sections/hub-verify.js'
 export * from './sections/ideas.js'
 export * from './sections/import-templates.js'
+export * from './sections/inbound-mail.js'
 export * from './sections/infrastructure.js'
 export * from './sections/infrastructure-drift.js'
 export * from './sections/infrastructure-edge.js'
@@ -223,6 +225,7 @@ import {
 } from './sections/collaboration.js'
 import { commandCenterDocs } from './sections/command-center.js'
 import { configReviewDocs } from './sections/config-review.js'
+import { connectedMailboxesDocs } from './sections/connected-mailboxes.js'
 import {
   contentOpsAddendums,
   contentOpsCascadeFilters,
@@ -442,6 +445,7 @@ import { hubMcpDocs, hubTemplatesDocs } from './sections/hub-templates.js'
 import { hubJourneysDocs, hubVerifyDocs } from './sections/hub-verify.js'
 import { ideasDocs } from './sections/ideas.js'
 import { importTemplatesGuide } from './sections/import-templates.js'
+import { inboundMailDocs } from './sections/inbound-mail.js'
 import { infrastructureDocs } from './sections/infrastructure.js'
 import { infrastructureDriftDocs } from './sections/infrastructure-drift.js'
 import { infrastructureEdgeDocs } from './sections/infrastructure-edge.js'
@@ -1170,6 +1174,8 @@ export const navSections: NavGroup[] = [
       webPushDocs,
       collabMessageActions,
       collabTeamsBot,
+      connectedMailboxesDocs,
+      inboundMailDocs,
       helpVideosGuide,
       helpVideosApi,
       ideasDocs

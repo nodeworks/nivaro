@@ -802,6 +802,15 @@ export async function buildServer() {
     await registerTrackerFlows(app)
     registerTrackerHealthReadiness()
   }
+  // Connected mailboxes (migration 601): readiness `mailbox-read`.
+  {
+    const { registerMailboxReadiness } = await import('./services/mailboxes/run.js')
+    registerMailboxReadiness()
+    // Inbound mail (migration 608): replies, bounces and auto-replies to the app's own sends,
+    // heard through the same reader (no reader of its own). Does nothing while off.
+    const { registerInboundMailListener } = await import('./services/inbound-mail/listener.js')
+    registerInboundMailListener(app)
+  }
 
   // ─── Workspace context ────────────────────────────────────────────────────
   app.addHook('preHandler', resolveWorkspace)
@@ -2822,6 +2831,25 @@ export async function buildServer() {
           app.log.info(`directory-sync: ${outcome}`)
         })
       }
+
+      // Connected mailboxes (migration 601): read every connected inbox (read-only, Graph delta)
+      // and hand new messages to ctx.mailboxes.onMessage listeners. Registered always so
+      // Background Jobs lists it; a tick with nothing connected reads nothing.
+      app.cron.schedule(
+        'mailbox-read',
+        '*/5 * * * *',
+        async () => {
+          const { runMailboxReadCron } = await import('./services/mailboxes/run.js')
+          const outcome = await runMailboxReadCron(app)
+          if (outcome !== 'no mailbox connected') app.log.info(`mailbox-read: ${outcome}`)
+        },
+        {
+          quiet: true,
+          idempotent: 'safe',
+          description:
+            'Every 5 minutes — reads new messages in each connected mailbox (Settings → Microsoft → Connected mailboxes) with the Microsoft Graph delta query and hands them to the extensions that listen. Read-only: never marks, moves or deletes mail. A message already handed over is never handed over again. Tells administrators once when a mailbox cannot be read.'
+        }
+      )
 
       // Line-level SLA (backlog #16): lines still missing a required id N
       // days after a state — OFF until a grid enables options.line_sla.

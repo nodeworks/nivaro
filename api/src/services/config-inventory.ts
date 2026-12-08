@@ -311,6 +311,8 @@ export const RUNTIME_TABLES: string[] = [
   'nivaro_ai_undo_records', //       what Ask AI plans keep to undo their writes (migration 537)
   'nivaro_push_subscriptions',
   'nivaro_teams_links', //             per-person Teams link (migration 505) — never promoted
+  'nivaro_mailbox_connections', //     connected mailboxes (migration 601), sealed sign-in — never promoted
+  'nivaro_mailbox_messages', //        what those mailboxes already handed over
   // Nivaro Hub (542) — per-deployment, sealed tokens; kept by the target on refresh, never promoted
   'nivaro_hub_apps',
   'nivaro_hub_app_owners',
@@ -472,6 +474,9 @@ export const RUNTIME_TABLES: string[] = [
   'nivaro_record_views',
   'nivaro_mail_log',
   'nivaro_mail_suppressions',
+  'nivaro_mail_address_status', //     inbound mail (608): addresses that bounced — per environment
+  'nivaro_mail_inbound', //            inbound mail (608): what the mailbox heard back — never promoted
+  'nivaro_mail_sends', //              inbound mail (608): this environment's own sends (Message-ID, delivery status)
   'nivaro_drafts',
   'nivaro_collection_snapshots',
 

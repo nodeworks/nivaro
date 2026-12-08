@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ClipboardPlus,
+  Mail,
   MessageSquare,
   Pencil,
   SmilePlus,
@@ -104,6 +105,8 @@ interface Comment {
   delivery_visible?: boolean
   /** Mirrored in from GitLab: the GitLab author (the writer is the GitLab machine user). */
   tracker?: MirroredFrom | null
+  /** Inbound mail (migration 608): written by replying to an app email. */
+  via_email?: boolean
   /** Partner workspaces: the organisation whose thread this is (null = internal), and its name. */
   partner_org_id?: string | null
   partner_org_name?: string | null
@@ -1558,6 +1561,16 @@ export function CommentPanel({
                                 </span>
                               ))}
                             <AgentBadge label={c.via_agent} />
+                            {c.via_email && (
+                              <span
+                                data-comment-via-email=''
+                                data-tip='Sent by email — written by replying to an email from the app'
+                                className='inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-slate-500 dark:text-slate-400'
+                              >
+                                <Mail className='h-3 w-3' aria-hidden />
+                                <span className='sr-only'>Sent by email</span>
+                              </span>
+                            )}
                             <span
                               className='text-[11px] text-slate-400'
                               data-tip={formatDateTime(c.created_at)}

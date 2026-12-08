@@ -115,6 +115,10 @@ import {
   forgetLayoutDependencies,
   registerLayoutDependency
 } from '../services/layout-dependencies.js'
+import {
+  registerMailboxListener,
+  unregisterMailboxListeners
+} from '../services/mailboxes/listeners.js'
 import { registerInsightMetrics, unregisterInsightMetrics } from '../services/partner/insights.js'
 import { registerPartnerReach, unregisterPartnerReach } from '../services/partner/reach.js'
 import { registerTrailLabels, unregisterTrailLabels } from '../services/partner/trail-words.js'
@@ -870,9 +874,18 @@ export async function extensionMailSend(
       template: opts.template ?? null,
       // One-time secrets: masked in the mail log, and that row is never resent (sendRawMail).
       ...(redact.length ? { logRedact: redact } : {}),
-      skipDigest: true
+      skipDigest: true,
+      // Migration 608: an extension's Message-ID (`<nvr.ext.…>`) — a human reply to it stays the
+      // extension's to handle (ctx.mailboxes.onMessage); core inbound mail only tracks its delivery.
+      messageIdKind: 'ext'
     })
-    if (r.status === 'sent') return { ok: true, status: 'sent', logId: r.log_id }
+    if (r.status === 'sent')
+      return {
+        ok: true,
+        status: 'sent',
+        logId: r.log_id,
+        ...(r.message_id ? { messageId: r.message_id } : {})
+      }
     // Test mode with a catch host (Mailpit): the To copy reached the catch inbox — the send
     // did what this environment allows, so the caller may go on as if it went out.
     if (r.caught) return { ok: true, status: 'caught', logId: r.log_id }
@@ -1357,6 +1370,17 @@ export function registrationMembers(
       onCreated: (fn) => {
         note('comments')
         if (registerCommentListener(extId, fn)) own('comment_listeners', 'onCreated')
+      }
+    },
+    // Connected mailboxes (migration 601): new inbox messages, read-only, once each.
+    mailboxes: {
+      onMessage: (fn) => {
+        note('mailboxes')
+        if (registerMailboxListener(extId, fn)) own('mailbox_listeners', 'onMessage')
+      },
+      coreTakesReply: async (message) => {
+        const { coreTakesReply } = await import('../services/inbound-mail/listener.js')
+        return coreTakesReply(message)
       }
     },
     opsReport: {
@@ -2068,6 +2092,7 @@ async function loadExtension(
     unregisterPartnerReach(extId)
     unregisterInsightMetrics(extId)
     unregisterTrailLabels(extId)
+    unregisterMailboxListeners(extId)
     forgetDeclaredPermissions(extId)
     unregisterExtensionTools(extId)
     forgetRecordChangeListeners(extId)
@@ -2577,6 +2602,7 @@ export function removeExtension(id: string): boolean {
   void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(id))
   unregisterChatMessageActions(id)
   unregisterCommentListeners(id)
+  unregisterMailboxListeners(id)
   unregisterExtensionTools(id)
   unregisterPartnerReach(id)
   unregisterInsightMetrics(id)

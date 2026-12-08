@@ -615,6 +615,7 @@ export const DELIVERY_HUB: HubDef = {
     { path: '', label: 'Mail log', legacy: '/mail-log' },
     { path: 'templates', label: 'Mail templates', legacy: '/mail-templates' },
     { path: 'analytics', label: 'Analytics', legacy: '/notification-analytics' },
+    { path: 'inbound', label: 'Inbound', legacy: '/inbound-mail' },
     { path: 'bench', label: 'Bench', legacy: '/notification-bench' }
   ]
 }

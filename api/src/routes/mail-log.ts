@@ -164,6 +164,8 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
       page?: string
       template?: string
       resent?: string
+      /** Inbound mail (migration 608): what came back — bounced | delayed | auto_reply. */
+      delivery?: string
     }
   }>('/', async (req) => {
     const page = Math.max(1, Number(req.query.page) || 1)
@@ -216,6 +218,29 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
       q = w(q)
       countQ = w(countQ)
     }
+    // Inbound mail (migration 608): the delivery report heard back for a send — read from the
+    // side table nivaro_mail_sends (the mail log itself carries no inbound-mail column).
+    const { sendsTableReady, withDelivery, SENDS_TABLE } = await import(
+      '../services/inbound-mail/message-id.js'
+    )
+    const delivery = await sendsTableReady()
+    if (
+      req.query.delivery &&
+      ['bounced', 'delayed', 'auto_reply', 'unverified'].includes(req.query.delivery)
+    ) {
+      const w = (qb: typeof q) =>
+        delivery
+          ? qb.whereIn(
+              'id',
+              db(SENDS_TABLE)
+                .where({ delivery_status: req.query.delivery })
+                .whereNotNull('mail_log_id')
+                .select('mail_log_id')
+            )
+          : qb.whereRaw('1 = 0')
+      q = w(q)
+      countQ = w(countQ)
+    }
     const cols = ['id', 'to', 'subject', 'template', 'status', 'error', 'created_at']
     if (trail) cols.push('resend_of')
     // Migration 536: a failed original's pending automatic retry ("Retrying at 4:15 PM").
@@ -249,7 +274,7 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
     // One windowed read for the page's originals, never a query per row.
     const originals = rows.filter((r) => r.resend_of == null).map((r) => Number(r.id))
     const summaries = trail ? await resendSummaries(originals) : new Map()
-    const shown = rows
+    const shown = delivery ? await withDelivery(rows) : rows
     return {
       data: shown.map((r) => ({
         ...r,
@@ -264,8 +289,10 @@ export async function mailLogRoutes(app: FastifyInstance): Promise<void> {
   })
 
   app.get<{ Params: { id: string } }>('/:id', async (req, reply) => {
-    const row = await db('nivaro_mail_log').where('id', req.params.id).first()
-    if (!row) return reply.code(404).send({ error: 'Not found' })
+    const found = await db('nivaro_mail_log').where('id', req.params.id).first()
+    if (!found) return reply.code(404).send({ error: 'Not found' })
+    const { withDelivery } = await import('../services/inbound-mail/message-id.js')
+    const [row] = (await withDelivery([found])) as any[]
     const reach = await holderReach(req, row)
     if (!reach || (reach === 'record' && isPrivateMail(row)))
       return reply.code(404).send({ error: 'Not found' })
@@ -468,7 +495,8 @@ export async function mailLogReadRoutes(app: FastifyInstance) {
         .orderBy('id', 'desc')
         .limit(50)
         .select(cols)
-      return reply.send({ data: rows })
+      const { withDelivery } = await import('../services/inbound-mail/message-id.js')
+      return reply.send({ data: await withDelivery(rows as Array<{ id: unknown }>) })
     }
   )
 }

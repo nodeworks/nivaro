@@ -402,6 +402,11 @@ export const apiLoggerPlugin = fp(async (app: FastifyInstance) => {
           .where('created_at', '<', new Date(Date.now() - 30 * 86_400_000))
           .delete()
           .catch(() => {})
+        // Inbound mail (migration 608): send records + what the mailbox heard back, the same 30
+        // days; unmatched rows and refused replies' previews 7.
+        await import('../services/inbound-mail/store.js')
+          .then((m) => m.pruneInboundMail())
+          .catch(() => {})
         // External API call logs (full request/response bodies, up to 50 KB
         // each) — 30 days, same as the mail log, so they never grow unbounded.
         // Chunked: a first pass after deploy can face months of rows, and one

@@ -239,6 +239,9 @@ export interface ExtensionMailSendResult {
   status: string
   logId: number | null
   error?: string
+  /** The Message-ID the mail went out with (`<nvr.ext.…@domain>`), set when status is 'sent'
+   *  on an API with inbound mail (migration 608). A reply names it in In-Reply-To / References. */
+  messageId?: string
 }
 
 /** GET /api/usage/live's figures (api services/usage-live.ts LiveUsage — keep the two in step). */
@@ -610,6 +613,29 @@ export interface ExtensionContext {
      *  person's comment in an organisation's thread reaches EVERY listener too, with
      *  `partnerOrgId` set; filter on it if you do not handle partner comments. */
     onCreated(fn: (event: CommentCreatedEvent) => void | Promise<void>): void
+  }
+  /** Connected mailboxes (Settings → Microsoft → Connected mailboxes): the inboxes an admin
+   *  connected, read every five minutes, read-only. Optional: older APIs do not offer it. */
+  mailboxes?: {
+    /** Called once per NEW inbox message of every connected mailbox (received after it was
+     *  connected; a message already handed over — same Graph id or internetMessageId — is never
+     *  handed over again). Runs in the scheduled read (`mailbox-read`), in the app's context; a
+     *  throw or a hang (2 minutes) is logged and never stops the read or another listener.
+     *  `attachments()` / `mime()` fetch through Graph when called — call them inside the handler.
+     *
+     *  What the handler returns decides what happens next, PER LISTENER: returning normally =
+     *  took it and succeeded (never handed to this listener again); returning `'skipped'` = not
+     *  mine (also never handed to it again); throwing = failed — handed to THIS listener again on
+     *  a later run (up to 5 attempts), whatever the other listeners did. A message is done only
+     *  when no listener failed on it. */
+    onMessage(
+      fn: (message: MailboxMessage) => MailboxListenerResult | Promise<MailboxListenerResult>
+    ): void
+    /** True when core inbound mail (migration 608) will post this message itself: a person's
+     *  reply to one of this environment's core emails while inbound mail is on, live and posting
+     *  replies on this mailbox. An extension that would also file it leaves it to core. Absent
+     *  on an API older than inbound mail. */
+    coreTakesReply?(message: MailboxMessage): Promise<boolean>
   }
   /** The daily operations report (Health → Daily report). Optional: older APIs do not offer it. */
   opsReport?: {
@@ -1375,6 +1401,62 @@ export type RecordAspectName =
   | '$support'
   | '$proposals'
   | '$attributes'
+
+/** What a mailbox listener answers: nothing (took it, succeeded) or `'skipped'` (not mine). */
+export type MailboxListenerResult = void | 'skipped'
+
+/** One address on a mailbox message. */
+export interface MailboxAddress {
+  name: string | null
+  address: string
+}
+
+/** A file attached to a mailbox message (inline images are left out). */
+export interface MailboxAttachment {
+  name: string
+  contentType: string
+  size: number
+  content: Buffer
+}
+
+/** A new message in a connected mailbox (`ctx.mailboxes.onMessage`). */
+export interface MailboxMessage {
+  /** The Graph message id. */
+  id: string
+  /** The RFC 822 Message-ID (stable across copies), when Graph has one. */
+  internetMessageId: string | null
+  conversationId: string | null
+  /** The connected mailbox it arrived in (lower-case). */
+  mailbox: string
+  subject: string
+  from: MailboxAddress | null
+  /** Graph's `sender` (who actually sent it; differs from `from` for send-on-behalf / delegates).
+   *  A reply is believed only when it equals `from`. Absent on an API older than inbound mail. */
+  sender?: MailboxAddress | null
+  to: MailboxAddress[]
+  cc: MailboxAddress[]
+  /** ISO timestamp. */
+  receivedAt: string
+  /** The body as plain text (Graph's text rendering), at most 1 MB. */
+  bodyText: string
+  hasAttachments: boolean
+  /** The attached files (not inline images, not attached Outlook items), each at most 25 MB — a
+   *  larger one is left out. Fetched once, on the first call. */
+  attachments(): Promise<MailboxAttachment[]>
+  /** The whole message as MIME (.eml bytes), at most 35 MB (null past it). */
+  mime(): Promise<Buffer | null>
+  /** The message's internet headers (Graph `internetMessageHeaders`: In-Reply-To, References,
+   *  Auto-Submitted, Authentication-Results, …) in the order Graph lists them, each value at most
+   *  8,000 characters, at most 500 headers. Fetched once, on the first call; far cheaper than
+   *  `mime()`. Absent on an API older than inbound mail (migration 608). */
+  headers?(): Promise<MailboxHeader[]>
+}
+
+/** One internet header of a mailbox message (`MailboxMessage.headers()`). */
+export interface MailboxHeader {
+  name: string
+  value: string
+}
 
 /** A record comment just stored (`ctx.comments.onCreated`). */
 export interface CommentCreatedEvent {

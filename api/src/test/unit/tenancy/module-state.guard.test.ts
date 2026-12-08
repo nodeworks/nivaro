@@ -508,6 +508,8 @@ const SHARED: Record<string, string> = {
   'services/chat-outside-sync.ts :: announceRooms': FN_SLOT,
   'services/chat-outside-sync.ts :: recheck': FN_SLOT,
   'services/partner/presence.ts :: tell': FN_SLOT,
+  'services/mailboxes/listeners.ts :: isEnabled': FN_SLOT,
+  'services/mailboxes/listeners.ts :: listeners': REGISTRY,
   'services/command-center/throughput.ts :: fmtCache': 'date formatters by time zone; no app data',
   'services/command-center/work-math.ts :: ZONE_FORMATS':
     'date formatters by time zone; no app data',
@@ -798,6 +800,7 @@ const SHARED: Record<string, string> = {
   'services/mail.ts :: engine': 'the Liquid engine over those folders (Task 13)',
   'services/mail.ts :: hubEngine': `the standalone Hub's Liquid engine over the same folders; ${HUB_ONLY}`,
   'services/mail.ts :: mailLogWarned': DIAG,
+  'services/inbound-mail/message-id.ts :: sendWarned': DIAG,
   'services/mail.ts :: templateRoots': 'template folders of the image and its extensions (Task 13)',
   'services/maintenance-live.ts :: announceImpl': FN_SLOT,
   'services/maintenance-live.ts :: readImpl': FN_SLOT,

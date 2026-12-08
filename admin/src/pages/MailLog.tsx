@@ -1,4 +1,13 @@
-import { describeError, type ErrorDescription, toastError, useLiveRefresh } from '@nivaro/shared'
+import {
+  DeliveryStatusChip,
+  describeError,
+  type ErrorDescription,
+  formatDateTime,
+  formatDateTimeShort,
+  hasDeliveryStatus,
+  toastError,
+  useLiveRefresh
+} from '@nivaro/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Loader2, MailX, RotateCw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -47,6 +56,11 @@ interface MailRow {
   retry_at?: string | null
   /** Automatic retries made so far. */
   retry_count?: number | null
+  /** Migration 608: what the mailbox heard back (bounced | delayed | auto_reply | unverified),
+   *  read from nivaro_mail_sends beside the row. */
+  delivery_status?: string | null
+  delivery_detail?: string | null
+  delivery_at?: string | null
 }
 
 /** What the last Resend press did, shown under the button. */
@@ -83,6 +97,51 @@ const STATUS_HINT: Record<string, string> = {
   deferred: 'Deferred into the recipient’s daily digest'
 }
 
+/** What the mailbox heard back, said in the drawer under the recipient (fixed phrases only). */
+const DELIVERY_DETAIL_TONE: Record<string, string> = {
+  bounced: 'text-rose-700 dark:text-rose-400',
+  delayed: 'text-amber-700 dark:text-amber-400'
+}
+
+/** A filter chip group: wraps on wider screens, one sideways-scrolling row on a phone. */
+const CHIP_ROW =
+  'flex items-center gap-1 sm:flex-wrap max-sm:w-full max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:[scrollbar-width:none]'
+
+/**
+ * A send's status chips. What the mailbox heard back QUALIFIES "Sent" (design review 2026-12-08):
+ * a sent row with a delivery report shows only that chip (Bounced, Delayed, …), never a green Sent
+ * beside a rose Bounced; its tip starts "Sent, then…".
+ */
+function RowStatus({ r, onOpen }: { r: MailRow; onOpen: (id: number) => void }) {
+  const qualified = r.status === 'sent' && hasDeliveryStatus(r.delivery_status)
+  return (
+    <div className='flex flex-wrap items-center gap-1.5'>
+      {qualified ? (
+        <DeliveryStatusChip
+          status={r.delivery_status}
+          detail={r.delivery_detail}
+          at={r.delivery_at}
+        />
+      ) : (
+        <span
+          data-tip={STATUS_HINT[r.status]}
+          className={cn(
+            'rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize',
+            STATUS_STYLE[r.status] ?? 'bg-slate-100 text-slate-600'
+          )}
+        >
+          {r.status}
+        </span>
+      )}
+      {r.resends && <ResendChip summary={r.resends} />}
+      {r.retry_at && r.status === 'failed' && (
+        <RetryPendingChip at={r.retry_at} count={r.retry_count ?? null} />
+      )}
+      {r.resend_of != null && <ResendOfLink of={r.resend_of} onOpen={onOpen} />}
+    </div>
+  )
+}
+
 export default function MailLog() {
   const qc = useQueryClient()
   // Not an administrator = a core.mail.resend holder: the Log of mail sent to them or about
@@ -99,6 +158,10 @@ export default function MailLog() {
   const [page, setPage] = useState(1)
   const [openId, setOpenId] = useState<number | null>(null)
   const [resentOnly, setResentOnly] = useState(false)
+  // Migration 608: only sends the mailbox heard a bounce / delay / auto-reply for.
+  const [delivery, setDelivery] = useState<
+    '' | 'bounced' | 'delayed' | 'auto_reply' | 'unverified'
+  >('')
   const [outcome, setOutcome] = useState<{ id: number; result: ResendOutcome } | null>(null)
   const [supInput, setSupInput] = useState('')
   const [supSearch, setSupSearch] = useState('')
@@ -145,12 +208,13 @@ export default function MailLog() {
   })
 
   const { data } = useQuery<{ data: MailRow[]; total: number }>({
-    queryKey: ['mail-log', status, search, template, resentOnly, page],
+    queryKey: ['mail-log', status, search, template, resentOnly, delivery, page],
     queryFn: () =>
       api
         .get('/mail-log', {
           params: {
             status: status || undefined,
+            delivery: delivery || undefined,
             search: search || undefined,
             template: template || undefined,
             resent: resentOnly ? 1 : undefined,
@@ -332,8 +396,9 @@ export default function MailLog() {
             />
           </div>
         ) : (
-          <div className='mt-3 flex items-center gap-2'>
-            <div className='flex gap-1'>
+          <div className='mt-3 flex flex-wrap items-center gap-2' data-mail-log-filters>
+            {/* Phone: each chip group is one sideways-scrolling row instead of wrapping. */}
+            <div className={CHIP_ROW}>
               {['', 'sent', 'failed', 'dropped', 'deferred'].map((s) => (
                 <button
                   key={s || 'all'}
@@ -343,7 +408,7 @@ export default function MailLog() {
                     setPage(1)
                   }}
                   className={cn(
-                    'rounded-md px-3 py-1.5 text-[12.5px] font-medium capitalize',
+                    'shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-[12.5px] font-medium capitalize',
                     status === s
                       ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
                       : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
@@ -353,26 +418,61 @@ export default function MailLog() {
                 </button>
               ))}
             </div>
-            <span className='h-4 w-px bg-slate-200 dark:bg-border' aria-hidden />
-            <button
-              type='button'
-              aria-pressed={resentOnly}
-              data-mail-resent-filter
-              onClick={() => {
-                setResentOnly((v) => !v)
-                setPage(1)
-              }}
-              data-tip='Only sends someone resent'
-              className={cn(
-                'inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-[12.5px] font-medium',
-                resentOnly
-                  ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
-                  : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
-              )}
-            >
-              <RotateCw className='h-3 w-3' aria-hidden />
-              Resent
-            </button>
+            <span className='h-4 w-px bg-slate-200 max-sm:hidden dark:bg-border' aria-hidden />
+            <div className={CHIP_ROW} data-mail-delivery-group>
+              <button
+                type='button'
+                aria-pressed={resentOnly}
+                data-mail-resent-filter
+                onClick={() => {
+                  setResentOnly((v) => !v)
+                  setPage(1)
+                }}
+                data-tip='Only sends someone resent'
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-3 py-1.5 text-[12.5px] font-medium',
+                  resentOnly
+                    ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
+                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
+                )}
+              >
+                <RotateCw className='h-3 w-3' aria-hidden />
+                Resent
+              </button>
+              <span className='h-4 w-px shrink-0 bg-slate-200 dark:bg-border' aria-hidden />
+              {(
+                [
+                  ['bounced', 'Bounced', 'Only sends a delivery report said were not delivered'],
+                  ['delayed', 'Delayed', 'Only sends whose delivery was reported delayed'],
+                  ['auto_reply', 'Auto-reply', 'Only sends that got an automatic reply back'],
+                  [
+                    'unverified',
+                    'Unverified',
+                    'Only sends with a delivery report that could not be proven (not counted against any address)'
+                  ]
+                ] as const
+              ).map(([key, label, tip]) => (
+                <button
+                  key={key}
+                  type='button'
+                  aria-pressed={delivery === key}
+                  data-mail-delivery-filter={key}
+                  onClick={() => {
+                    setDelivery((v) => (v === key ? '' : key))
+                    setPage(1)
+                  }}
+                  data-tip={tip}
+                  className={cn(
+                    'shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-[12.5px] font-medium',
+                    delivery === key
+                      ? 'bg-nvr-cyan/10 text-nvr-navy dark:bg-nvr-cyan/15 dark:text-nvr-cyan'
+                      : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-muted/50'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {template && (
               <button
                 type='button'
@@ -391,7 +491,7 @@ export default function MailLog() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder='Search recipient or subject…'
-              className='ml-auto h-8 w-[280px] rounded-md border border-slate-200 bg-background px-2.5 text-[12.5px] dark:border-border'
+              className='h-8 w-full rounded-md border border-slate-200 bg-background px-2.5 text-[12.5px] sm:ml-auto sm:w-[280px] dark:border-border'
             />
           </div>
         )}
@@ -492,68 +592,95 @@ export default function MailLog() {
       )}
 
       {view === 'log' && (
-        <div className='flex-1 overflow-y-auto p-4 sm:p-6'>
-          <div className='overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'>
-            <table className='w-full text-[12px] tabular-nums'>
-              <thead>
-                <tr className='border-b border-slate-100 text-left text-[10.5px] uppercase tracking-wide text-slate-400 dark:border-border/60'>
-                  <th className='px-3 py-2 font-semibold'>When</th>
-                  <th className='px-3 py-2 font-semibold'>To</th>
-                  <th className='px-3 py-2 font-semibold'>Subject</th>
-                  <th className='px-3 py-2 font-semibold'>Template</th>
-                  <th className='min-w-[120px] px-3 py-2 font-semibold'>Status</th>
-                </tr>
-              </thead>
-              <tbody className='divide-y divide-slate-50 dark:divide-border/40'>
-                {rows.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className='px-3 py-8 text-center text-[13px] text-slate-400'>
-                      No mail matches — sends land here the moment they happen.
-                    </td>
+        // Phone: the bottom padding keeps the last card clear of the floating bug button.
+        <div className='flex-1 overflow-y-auto p-4 max-md:pb-16 sm:p-6' data-mail-log-list>
+          <div className='overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-border dark:bg-card'>
+            {rows.length === 0 && (
+              <p className='px-3 py-8 text-center text-[13px] text-slate-400'>
+                No mail matches — sends land here the moment they happen.
+              </p>
+            )}
+            {rows.length > 0 && (
+              <table className='hidden w-full text-[12px] tabular-nums md:table'>
+                <thead>
+                  <tr className='border-b border-slate-100 text-left text-[10.5px] uppercase tracking-wide text-slate-400 dark:border-border/60'>
+                    <th className='px-3 py-2 font-semibold'>When</th>
+                    <th className='px-3 py-2 font-semibold'>To</th>
+                    <th className='px-3 py-2 font-semibold'>Subject</th>
+                    <th className='px-3 py-2 font-semibold'>Template</th>
+                    <th className='min-w-[120px] px-3 py-2 font-semibold'>Status</th>
                   </tr>
-                )}
+                </thead>
+                <tbody className='divide-y divide-slate-50 dark:divide-border/40'>
+                  {rows.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => setOpenId(r.id)}
+                      className='cursor-pointer hover:bg-slate-50 dark:hover:bg-muted/40'
+                    >
+                      <td
+                        className='whitespace-nowrap px-3 py-2 text-slate-500'
+                        data-tip={formatDateTime(r.created_at)}
+                      >
+                        {formatDateTimeShort(r.created_at)}
+                      </td>
+                      <td
+                        className='max-w-[240px] truncate px-3 py-2 font-medium text-slate-700 dark:text-foreground'
+                        data-tip={r.to}
+                      >
+                        {r.to}
+                      </td>
+                      <td className='w-full max-w-0 truncate px-3 py-2 text-slate-600 dark:text-muted-foreground'>
+                        {r.subject || '(no subject)'}
+                      </td>
+                      <td className='whitespace-nowrap px-3 py-2 font-mono text-[11px] text-slate-400'>
+                        {r.template || '—'}
+                      </td>
+                      <td className='px-3 py-2'>
+                        <RowStatus r={r} onOpen={setOpenId} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {/* Below md: one card per send (the status column used to sit off-screen). */}
+            {rows.length > 0 && (
+              <ul
+                className='divide-y divide-slate-100 md:hidden dark:divide-border/60'
+                data-mail-log-cards
+              >
                 {rows.map((r) => (
-                  <tr
-                    key={r.id}
-                    onClick={() => setOpenId(r.id)}
-                    className='cursor-pointer hover:bg-slate-50 dark:hover:bg-muted/40'
-                  >
-                    <td className='whitespace-nowrap px-3 py-2 text-slate-500'>
-                      {new Date(r.created_at).toLocaleString()}
-                    </td>
-                    <td className='max-w-[240px] truncate px-3 py-2 font-medium text-slate-700 dark:text-foreground'>
-                      {r.to}
-                    </td>
-                    <td className='w-full max-w-0 truncate px-3 py-2 text-slate-600 dark:text-muted-foreground'>
-                      {r.subject || '(no subject)'}
-                    </td>
-                    <td className='px-3 py-2 font-mono text-[11px] text-slate-400'>
-                      {r.template || '—'}
-                    </td>
-                    <td className='px-3 py-2'>
-                      <div className='flex flex-wrap items-center gap-1.5'>
-                        <span
-                          data-tip={STATUS_HINT[r.status]}
-                          className={cn(
-                            'rounded-full px-2 py-0.5 text-[10.5px] font-semibold capitalize',
-                            STATUS_STYLE[r.status] ?? 'bg-slate-100 text-slate-600'
-                          )}
-                        >
-                          {r.status}
+                  <li key={r.id} className='relative'>
+                    <button
+                      type='button'
+                      onClick={() => setOpenId(r.id)}
+                      className='block w-full space-y-1 px-4 py-3 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-nvr-cyan/50 dark:hover:bg-muted/40'
+                    >
+                      <span className='flex items-baseline gap-2'>
+                        <span className='min-w-0 flex-1 truncate text-[13px] font-medium text-slate-800 dark:text-foreground'>
+                          {r.to}
                         </span>
-                        {r.resends && <ResendChip summary={r.resends} />}
-                        {r.retry_at && r.status === 'failed' && (
-                          <RetryPendingChip at={r.retry_at} count={r.retry_count ?? null} />
-                        )}
-                        {r.resend_of != null && (
-                          <ResendOfLink of={r.resend_of} onOpen={setOpenId} />
-                        )}
-                      </div>
-                    </td>
-                  </tr>
+                        <span className='shrink-0 text-[12px] tabular-nums text-slate-500 dark:text-muted-foreground'>
+                          {formatDateTimeShort(r.created_at)}
+                        </span>
+                      </span>
+                      <span className='block truncate text-[12.5px] text-slate-600 dark:text-muted-foreground'>
+                        {r.subject || '(no subject)'}
+                      </span>
+                      {r.template && (
+                        <span className='block truncate font-mono text-[11px] text-slate-400'>
+                          {r.template}
+                        </span>
+                      )}
+                    </button>
+                    <div className='px-4 pb-3'>
+                      <RowStatus r={r} onOpen={setOpenId} />
+                    </div>
+                  </li>
                 ))}
-              </tbody>
-            </table>
+              </ul>
+            )}
           </div>
           {pages > 1 && (
             <div className='mt-3 flex items-center gap-2 text-[12px] text-slate-500'>
@@ -587,7 +714,7 @@ export default function MailLog() {
           onClick={() => setOpenId(null)}
         >
           <div
-            className='flex h-full w-[560px] flex-col overflow-hidden bg-white shadow-xl dark:bg-card'
+            className='flex h-full w-full max-w-[560px] flex-col overflow-hidden bg-white shadow-xl dark:bg-card'
             onClick={(e) => e.stopPropagation()}
           >
             <div className='flex items-start gap-3 border-b border-slate-200 px-5 py-4 dark:border-border'>
@@ -597,27 +724,50 @@ export default function MailLog() {
                 </p>
                 <p className='mt-0.5 truncate text-[12px] text-slate-500 dark:text-muted-foreground'>
                   To {detail?.data.to} ·{' '}
-                  {detail?.data.created_at && new Date(detail.data.created_at).toLocaleString()}
+                  {detail?.data.created_at && formatDateTime(detail.data.created_at)}
                 </p>
+                {detail?.data.status === 'sent' &&
+                  hasDeliveryStatus(detail.data.delivery_status) &&
+                  detail.data.delivery_detail && (
+                    <p
+                      className={cn(
+                        'mt-1 text-[12px] leading-snug',
+                        DELIVERY_DETAIL_TONE[detail.data.delivery_status ?? ''] ??
+                          'text-slate-600 dark:text-muted-foreground'
+                      )}
+                      data-mail-delivery-detail
+                    >
+                      {detail.data.delivery_detail}
+                    </p>
+                  )}
                 {detail?.data.resend_of != null && (
                   <div className='mt-1'>
                     <ResendOfLink of={detail.data.resend_of} onOpen={setOpenId} />
                   </div>
                 )}
               </div>
-              {detail?.data && (
-                <span
-                  className={cn(
-                    'shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold capitalize',
-                    STATUS_STYLE[detail.data.status]
-                  )}
-                >
-                  {detail.data.status}
-                </span>
-              )}
+              {detail?.data &&
+                (detail.data.status === 'sent' && hasDeliveryStatus(detail.data.delivery_status) ? (
+                  <DeliveryStatusChip
+                    status={detail.data.delivery_status}
+                    detail={detail.data.delivery_detail}
+                    at={detail.data.delivery_at}
+                    className='shrink-0'
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize',
+                      STATUS_STYLE[detail.data.status]
+                    )}
+                  >
+                    {detail.data.status}
+                  </span>
+                ))}
               <button
                 type='button'
                 onClick={() => setOpenId(null)}
+                aria-label='Close'
                 className='shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-muted'
               >
                 <X className='h-4 w-4' />
