@@ -108,6 +108,10 @@ export const partnerInsightsGuide: DocSection = {
       type: 'p',
       text: '`ctx.partners.registerInsightMetrics((orgItem, workspace, {from, to}) => rows)` adds figures to an organisation’s Team insights, about that organisation only. Each row is `{key, label, value, unit?}` (unit `count` | `hours` | `percent`). 3 s budget; a throw or a timeout shows nothing; keys are deduped across extensions (first wins), at most 12 rows. Example (EFP): bids worked, replies sent and median hours to reply.'
     },
+    {
+      type: 'p',
+      text: '`ctx.partners.registerTrailLabels({ action: label })` names the extension’s own activity actions on the admin trail. Keys are the actions as the extension logs them (`vendor-portal-view`); a label is what the person did, said after their name, with `{record}` for the record (“opened {record}” reads “Walk NCO opened Vendor bid #2”). At most 100 labels; a second call replaces the first. An action nobody named reads as its own words; the trail never shows a stored code or JSON detail, and folds the activity log’s sign-in into the partner sign-in beside it.'
+    },
     { type: 'h2', id: 'partner-insights-api', text: 'API reference' },
     {
       type: 'table',
