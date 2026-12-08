@@ -31,6 +31,8 @@ export type PartnerAuditAction =
   | 'factor_change'
   | 'chat_send'
   | 'chat_upload'
+  | 'huddle_join'
+  | 'huddle_leave'
 
 /** One read per person per record per day. */
 const READ_FOLD_SECONDS = 86400
@@ -124,7 +126,9 @@ const ACTION_TEXT: Record<PartnerAuditAction, string> = {
   profile: 'Partner changed their profile',
   factor_change: 'Partner changed their sign-in step',
   chat_send: 'Partner sent a chat message',
-  chat_upload: 'Partner uploaded a chat file'
+  chat_upload: 'Partner uploaded a chat file',
+  huddle_join: 'Partner joined a call',
+  huddle_leave: 'Partner left a call'
 }
 
 /**

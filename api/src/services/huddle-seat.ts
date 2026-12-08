@@ -92,6 +92,8 @@ export interface HuddleSeatOps {
   ownerOf(room: string, seat: string): Promise<string | null>
   /** Re-ask canSeeRoom; refused = the seat is told `no-access` and leaves. */
   stillAllowed(seat: string, user: User, room: string): Promise<boolean>
+  /** canSeeRoom, and in an outside room not read-only for the person (join, ring, token). */
+  mayCall(user: User, room: string): Promise<boolean>
 }
 
 /** Is `room` an outside room (fail closed: a failed lookup says yes)? Loaded lazily so this
@@ -130,6 +132,20 @@ export function createSeatOps(
     } catch (err) {
       deps.warn({ err, room, identity }, 'huddle: SFU eviction failed')
     }
+  }
+
+  /** An outside room the person may no longer send into is read-only: no call there either.
+   *  Never true for an internal room (no read); a failed check = read-only. */
+  async function readOnly(room: string, user: User): Promise<boolean> {
+    if (deps.readOnly) return deps.readOnly(room, String(user.id))
+    const { outsideReadOnlyFor } = await import('./chat-outside-rules.js')
+    return outsideReadOnlyFor(room, String(user.id))
+  }
+
+  /** canSeeRoom, and in an outside room also not read-only for this person. */
+  async function mayCall(user: User, room: string): Promise<boolean> {
+    if (!(await deps.canSeeRoom(user, room))) return false
+    return !(await readOnly(room, user))
   }
 
   // Every roster read on this process now evicts the stale browsers it prunes (#2859).
@@ -228,13 +244,15 @@ export function createSeatOps(
   async function displace(room: string, peer: HuddlePeer) {
     const tenant = scope.tenantNow()
     const k = huddleKeys(tenant, room)
-    if ((await huddleMode(deps.redis, tenant, room)) === 'sfu' && peer.user) {
-      const session = await huddleSession(deps.redis, tenant, room)
-      await evict(room, session, sfuIdentity(peer.user, peer.socket))
-    }
+    const sfu = (await huddleMode(deps.redis, tenant, room)) === 'sfu'
+    const session = sfu ? await huddleSession(deps.redis, tenant, room) : null
+    // The seat goes first and the room is told (a vendor tab learns from its chat_huddle frame
+    // that its seat moved), then the media server drops the old connection.
     await deps.redis.zrem(k.set, peer.socket)
     await deps.redis.hdel(k.meta, peer.socket)
     invalidateHuddleMarks(tenant, room)
+    deps.outsideNotify?.(room)
+    if (sfu && peer.user) await evict(room, session, sfuIdentity(peer.user, peer.socket))
     await collabLeft(io, scope, deps.redis, tenant, room, peer.socket)
     sink.toSeat(peer.socket, 'huddle:denied', { room, reason: 'moved' })
   }
@@ -252,6 +270,8 @@ export function createSeatOps(
       // Outside rooms (vendor chat part 2): only on the outside media server, from the first
       // person, relay only. Not set up = refused — never mesh, never the internal LiveKit.
       const outside = await huddleRoomIsOutside(deps, r)
+      // A read-only outside room (reach lost, organisation or person off): no calls either.
+      if (outside && (await readOnly(r, user))) return { ok: false, reason: 'no-access' }
       if (outside && !settings.outside_sfu) return { ok: false, reason: 'outside-media-off' }
       const cap = outside ? OUTSIDE_MAX_PARTICIPANTS : settings.max_participants
       const tenant = scope.tenantNow()
@@ -359,20 +379,28 @@ export function createSeatOps(
     const tenant = scope.tenantNow()
     const k = huddleKeys(tenant, room)
     try {
-      // #2859: on the SFU, the server drops the connection too — a token outlives nothing.
-      if ((await huddleMode(deps.redis, tenant, room)) === 'sfu') {
+      // #2859: on the SFU, the server drops the connection too — a token outlives nothing. Read
+      // before the seat goes; the eviction runs after the roster changed and the room was told.
+      const sfu = (await huddleMode(deps.redis, tenant, room)) === 'sfu'
+      let identity: string | null = null
+      let session: string | null = null
+      if (sfu) {
         const raw = await deps.redis.hget(k.meta, seat)
         const owner = raw ? String((JSON.parse(raw) as { user?: unknown }).user ?? '') : ''
         const id = owner || (user ? String(user.id) : '')
         if (id) {
-          const session = await huddleSession(deps.redis, tenant, room)
-          await evict(room, session, sfuIdentity(id, seat))
+          identity = sfuIdentity(id, seat)
+          session = await huddleSession(deps.redis, tenant, room)
         }
       }
       await deps.redis.zrem(k.set, seat)
       await deps.redis.hdel(k.meta, seat)
       // #2856 — nobody's cached recipient list may name this seat any more.
       invalidateHuddleMarks(tenant, room)
+      if (identity) {
+        deps.outsideNotify?.(room)
+        await evict(room, session, identity)
+      }
       // A seat that moved elsewhere leaving: the person is still in the call.
       const me = user ? String(user.id).toUpperCase() : ''
       const seated = user && (await peersOf(room)).some((p) => p.user.toUpperCase() === me)
@@ -394,7 +422,7 @@ export function createSeatOps(
   /** Every heartbeat, state change and signal re-asks canSeeRoom: access revoked mid-call
    *  removes the person (peers drop the link on the next huddle:peers broadcast). */
   async function stillAllowed(seat: string, user: User, room: string): Promise<boolean> {
-    if (await deps.canSeeRoom(user, room)) return true
+    if (await mayCall(user, room)) return true
     sink.toSeat(seat, 'huddle:denied', { room, reason: 'no-access' })
     await leave(seat, user, room)
     return false
@@ -436,7 +464,9 @@ export function createSeatOps(
       const tenant = scope.tenantNow()
       const k = huddleKeys(tenant, room)
       const raw = await deps.redis.hget(k.meta, seat)
-      const prev = raw ? (JSON.parse(raw) as Partial<HuddlePeer>) : {}
+      // A seat displaced or pruned has no meta row: its state never writes it back (no ghost).
+      if (!raw) return false
+      const prev = JSON.parse(raw) as Partial<HuddlePeer>
       const next = {
         user: prev.user ?? user.id,
         name: prev.name ?? huddleNameOf(user),
@@ -456,5 +486,5 @@ export function createSeatOps(
     }
   }
 
-  return { join, leave, ping, state, broadcast, ownerOf, stillAllowed }
+  return { join, leave, ping, state, broadcast, ownerOf, stillAllowed, mayCall }
 }

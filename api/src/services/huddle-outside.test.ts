@@ -173,7 +173,8 @@ beforeEach(() => {
     postLine: async () => {},
     noteWriterRefusal: async () => null,
     postNote: async () => null,
-    warn: () => {}
+    warn: () => {},
+    readOnly: async () => false
   }
   sink.toSeat.mockClear()
 })
@@ -251,6 +252,30 @@ describe('seat join in an outside room', () => {
   })
 })
 
+describe('a read-only outside room takes no call (Task 6)', () => {
+  it('join is refused no-access and a running seat leaves on its next ping', async () => {
+    let ro = false
+    deps.outside = async () => true
+    deps.readOnly = async () => ro
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    expect((await ops.join('s1', staff, OUT)).ok).toBe(true)
+    ro = true
+    expect(await ops.join('s2', staff2, OUT)).toEqual({ ok: false, reason: 'no-access' })
+    expect(await ops.ping('s1', staff, OUT)).toBe(false)
+    expect(await ops.mayCall(staff, OUT)).toBe(false)
+    expect(await huddleMode(redis, null, OUT)).toBe('mesh') // huddle ended
+  })
+
+  it('state from a displaced seat never writes it back', async () => {
+    deps.outside = async () => true
+    const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
+    await ops.join('s1', staff, OUT)
+    await ops.join('s2', staff, OUT)
+    expect(await ops.state('s1', staff, OUT, { muted: true })).toBe(false)
+    expect(await ops.ownerOf(OUT, 's1')).toBeNull()
+  })
+})
+
 describe('vendors hear roster changes (Task 5)', () => {
   it('every roster broadcast tells the partner stream through outsideNotify', async () => {
     const told: string[] = []
@@ -261,7 +286,8 @@ describe('vendors hear roster changes (Task 5)', () => {
     const ops = createSeatOps({ to: () => ({ emit: () => {} }) } as never, scope, deps, sink)
     await ops.join('s1', staff, OUT)
     await ops.leave('s1', staff, OUT)
-    expect(told).toEqual([OUT, OUT])
+    // join, the leave's early notice (before the media server drops the seat), the broadcast
+    expect(told).toEqual([OUT, OUT, OUT])
   })
 })
 

@@ -2,6 +2,7 @@ import type { FastifyInstance, onRequestHookHandler } from 'fastify'
 import { activityRoutes } from './activity.js'
 import { authenticatorRoutes } from './authenticator.js'
 import { partnerChatRoutes } from './chat.js'
+import { partnerChatHuddleRoutes } from './chat-huddle.js'
 import { commentsRoutes } from './comments.js'
 import { eventsRoutes } from './events.js'
 import { filesRoutes } from './files.js'
@@ -57,4 +58,6 @@ export async function partnerApiRoutes(app: FastifyInstance): Promise<void> {
   // Partner chat + presence: their own budget (services/partner/chat-limit.ts).
   await app.register(partnerChatRoutes)
   await app.register(partnerPresenceRoutes)
+  // Vendor chat part 2: calls in outside rooms (the chat budget + its own huddle limiter).
+  await app.register(partnerChatHuddleRoutes)
 }

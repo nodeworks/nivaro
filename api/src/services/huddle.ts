@@ -286,6 +286,9 @@ export interface HuddleDeps {
   outside?(room: string): Promise<boolean>
   /** Vendor chat part 2: a room's huddle changed — tell the partner stream (value-free frame). */
   outsideNotify?(room: string): void
+  /** Vendor chat part 2: is the outside room read-only for this person (tests; absent = the
+   *  outside rules' own check, chat-outside-rules.ts outsideReadOnlyFor)? */
+  readOnly?(room: string, userId: string): Promise<boolean>
   /** Post a platform line in the room (chat-send.ts). Fixed server text only. */
   postLine(room: string, text: string): Promise<void>
   /**
@@ -350,6 +353,10 @@ export function defaultHuddleDeps(app: FastifyInstance): HuddleDeps {
         .catch(() => undefined)
     },
     async postLine(room, text) {
+      // No platform line ever posts into an outside room (part 1's rule; the send path would
+      // refuse it and fail the join): calls there stay silent in the history.
+      const { isOutsideRoom } = await import('./huddle-outside.js')
+      if (await isOutsideRoom(room)) return
       const { postChatMessage } = await import('./chat-send.js')
       await postChatMessage(
         app,

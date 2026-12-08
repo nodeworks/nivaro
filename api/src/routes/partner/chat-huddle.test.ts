@@ -1,0 +1,538 @@
+import { randomBytes } from 'node:crypto'
+import Fastify, { type FastifyInstance } from 'fastify'
+import type { Knex } from 'knex'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  PARTNER_PROOF_HEADER,
+  resetPartnerHostsForTest,
+  setStaticPartnerHostsForTest
+} from '../../services/partner-hosts.js'
+import * as fx from '../../test/unit/services/chat-outside-fixture.js'
+
+// Vendor chat part 2 (Task 6): the partner huddle doorway /api/partner/chat/huddle/*, on a partner
+// host, as a partner of org A (Ann). Every call re-judges the room; a seat is the caller's own or
+// it does not exist; outside rooms are always on the outside media server, relay only.
+
+const holder = vi.hoisted(() => ({ db: null as unknown }))
+vi.mock('../../db/index.js', () => {
+  const db = new Proxy(() => {}, {
+    apply: (_t, _this, args: unknown[]) => (holder.db as (...a: unknown[]) => unknown)(...args),
+    get: (_t, prop) => {
+      const d = holder.db as Record<string | symbol, unknown>
+      const v = d[prop]
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(d) : v
+    }
+  })
+  return { db, _backgroundDb: null, _staticDb: null, resolveDb: () => db }
+})
+vi.mock('../../middleware/authenticate.js', () => ({
+  authenticate: vi.fn(async (req: { headers: Record<string, string>; user?: unknown }) => {
+    const id = req.headers['x-user']
+    if (!id) throw Object.assign(new Error('no'), { statusCode: 401 })
+    req.user = { id, first_name: 'Ann', last_name: 'Acme', status: 'active' }
+  }),
+  requireAuth: vi.fn()
+}))
+const ORGS: Record<string, string> = {
+  [fx.USER_A]: fx.ORG_A,
+  [fx.USER_A3]: fx.ORG_A,
+  [fx.USER_B]: fx.ORG_B
+}
+vi.mock('../../services/partner/wall.js', () => ({
+  partnerWallOf: vi.fn(async (user: { id: string } | undefined) => {
+    const org = user ? ORGS[user.id] : undefined
+    return org
+      ? {
+          kind: 'partner',
+          caller: {
+            userId: user!.id,
+            orgId: org,
+            orgItemId: org === fx.ORG_A ? 's1' : 's2',
+            workspaceId: fx.WS,
+            isOrgAdmin: false
+          }
+        }
+      : { kind: 'internal' }
+  }),
+  partnerMayOn: vi.fn(async () => null)
+}))
+vi.mock('../../services/activity.js', () => ({
+  logActivity: vi.fn(async () => 1),
+  logActivityThrottled: vi.fn(async () => 1)
+}))
+const sfu = vi.hoisted(() => ({
+  removed: [] as unknown[][],
+  deleted: [] as unknown[][]
+}))
+vi.mock('../../services/huddle-sfu.js', async (orig) => ({
+  ...(await orig<typeof import('../../services/huddle-sfu.js')>()),
+  sfuRemoveParticipant: vi.fn(async (...a: unknown[]) => {
+    sfu.removed.push(a)
+  }),
+  sfuDeleteRoom: vi.fn(async (...a: unknown[]) => {
+    sfu.deleted.push(a)
+  })
+}))
+const settingsHolder = vi.hoisted(() => ({ outside: true }))
+vi.mock('../../services/huddle-settings.js', async (orig) => {
+  const real = await orig<typeof import('../../services/huddle-settings.js')>()
+  return {
+    ...real,
+    getHuddleSettings: async () =>
+      real.normalizeHuddleSettings({
+        livekit_url: 'wss://inside.example',
+        livekit_api_key: 'ik',
+        livekit_api_secret: 'is',
+        ...(settingsHolder.outside
+          ? {
+              outside_livekit_url: 'wss://vendors.example',
+              outside_livekit_api_key: 'ok',
+              outside_livekit_api_secret: 'os'
+            }
+          : {})
+      })
+  }
+})
+const staffNotices = vi.hoisted(() => [] as Array<[string, Record<string, unknown>]>)
+vi.mock('../../services/notification-channels.js', () => ({
+  notifyUser: vi.fn(async (_app: unknown, id: string, n: Record<string, unknown>) => {
+    staffNotices.push([id, n])
+  })
+}))
+const partnerNotices = vi.hoisted(() => [] as Array<[string, Record<string, unknown>]>)
+vi.mock('../../services/partner/notify.js', async (orig) => ({
+  ...(await orig<typeof import('../../services/partner/notify.js')>()),
+  notifyPartnerOrg: vi.fn(async (_app: unknown, orgId: string, ev: Record<string, unknown>) => {
+    partnerNotices.push([orgId, ev])
+    return 1
+  })
+}))
+
+/** An in-memory ioredis slice: counters, strings, hashes, sorted sets. */
+function fakeRedis() {
+  const store = new Map<string, unknown>()
+  const z = (k: string) => (store.get(k) as Map<string, number>) ?? new Map<string, number>()
+  const h = (k: string) => (store.get(k) as Map<string, string>) ?? new Map<string, string>()
+  return {
+    store,
+    async incr(k: string) {
+      const n = Number(store.get(k) ?? 0) + 1
+      store.set(k, String(n))
+      return n
+    },
+    async ttl() {
+      return 50
+    },
+    async expire() {
+      return 1
+    },
+    async publish() {
+      return 0
+    },
+    async zadd(k: string, score: number, m: string) {
+      const s = z(k)
+      s.set(m, score)
+      store.set(k, s)
+    },
+    async zrem(k: string, m: string) {
+      z(k).delete(m)
+    },
+    async zremrangebyscore(k: string, _min: unknown, max: number | string) {
+      const s = z(k)
+      for (const [m, sc] of s) if (sc <= Number(max)) s.delete(m)
+    },
+    async zrange(k: string) {
+      return [...z(k).entries()].sort((a, b) => a[1] - b[1]).map(([m]) => m)
+    },
+    async zcard(k: string) {
+      return z(k).size
+    },
+    async hset(k: string, f: string, v: string) {
+      const m = h(k)
+      m.set(f, v)
+      store.set(k, m)
+    },
+    async hget(k: string, f: string) {
+      return h(k).get(f) ?? null
+    },
+    async hdel(k: string, f: string) {
+      h(k).delete(f)
+    },
+    async hgetall(k: string) {
+      return Object.fromEntries(h(k))
+    },
+    async set(k: string, v: string, ...opts: unknown[]) {
+      if (opts.includes('NX') && store.has(k)) return null
+      store.set(k, v)
+      return 'OK'
+    },
+    async get(k: string) {
+      const v = store.get(k)
+      return typeof v === 'string' ? v : null
+    },
+    async mget(...ks: string[]) {
+      return ks.map((k) => {
+        const v = store.get(k)
+        return typeof v === 'string' ? v : null
+      })
+    },
+    async del(...ks: string[]) {
+      for (const k of ks) store.delete(k)
+      return ks.length
+    }
+  }
+}
+
+const PROOF = randomBytes(24).toString('hex')
+const HOST = 'partners.example.com'
+const redis = fakeRedis()
+const sent: Array<[string, string, unknown]> = []
+const io = {
+  to: (room: string) => ({
+    emit: (ev: string, payload: unknown) => {
+      sent.push([room, ev, payload])
+    }
+  })
+}
+
+const outside = await import('../../services/chat-outside.js')
+const chat = await import('../../services/chat.js')
+const reach = await import('../../services/partner/reach.js')
+const cfg = await import('../../services/partner/config.js')
+const bus = await import('../../services/partner/bus.js')
+const { verifyLiveKitToken } = await import('../../services/huddle-sfu.js')
+const { clearRingTimersForTests } = await import('../../services/huddle-ring.js')
+const { PARTNER_HUDDLE_RATE_MAX } = await import('../../services/partner/huddle-rate.js')
+
+let app: FastifyInstance
+let d: Knex
+let hook: string[] = []
+const hdr = (user?: string, host = HOST) => ({
+  host,
+  [PARTNER_PROOF_HEADER]: PROOF,
+  ...(user ? { 'x-user': user } : {})
+})
+const events: unknown[] = []
+let off: () => void = () => {}
+
+beforeAll(async () => {
+  setStaticPartnerHostsForTest([{ host: HOST, workspace: fx.WS, routes: [] }], PROOF)
+  const { partnerErrorHandler, partnerHostOnly, partnerNotFound } = await import('./guard.js')
+  const { partnerChatHuddleRoutes } = await import('./chat-huddle.js')
+  app = Fastify({ logger: false })
+  app.decorate('redis', redis as never)
+  app.decorate('io', io as never)
+  await app.register(
+    async (scope) => {
+      scope.setErrorHandler(partnerErrorHandler)
+      scope.setNotFoundHandler(partnerNotFound)
+      scope.addHook('onRoute', (r) => {
+        const given = r.onRequest
+        const list = given == null ? [] : Array.isArray(given) ? [...given] : [given]
+        r.onRequest = [partnerHostOnly as never, ...list]
+      })
+      await scope.register(partnerChatHuddleRoutes)
+    },
+    { prefix: '/api/partner' }
+  )
+  await app.ready()
+}, 60_000)
+afterAll(async () => {
+  off()
+  clearRingTimersForTests()
+  await app?.close()
+  resetPartnerHostsForTest()
+})
+
+beforeEach(async () => {
+  d = await fx.chatFixtureDb()
+  holder.db = d
+  cfg.forgetPartnerConfig()
+  chat.clearChatCaches()
+  reach._resetPartnerReach()
+  reach._setPartnerReachEnabledCheck(async () => true)
+  hook = [fx.STAFF]
+  reach.registerPartnerReach('ext', async (orgItem) => (orgItem === 's1' ? hook : []))
+  redis.store.clear()
+  sent.length = 0
+  sfu.removed.length = 0
+  sfu.deleted.length = 0
+  staffNotices.length = 0
+  partnerNotices.length = 0
+  settingsHolder.outside = true
+  clearRingTimersForTests()
+  events.length = 0
+  off()
+  off = bus.onPartnerEvent((e) => events.push(e))
+})
+
+async function room(
+  kind: 'outside_group' | 'outside_dm' | 'org_team',
+  members: string[],
+  orgId = fx.ORG_A
+) {
+  return (
+    await outside.createOutsideRoom({
+      orgId,
+      kind,
+      name: 'Roof',
+      memberIds: members,
+      createdBy: fx.STAFF
+    })
+  ).room
+}
+const base = '/api/partner/chat/huddle'
+const post = (path: string, payload: unknown, user = fx.USER_A, host = HOST) =>
+  app.inject({
+    method: 'POST',
+    url: `${base}${path}`,
+    headers: hdr(user, host),
+    payload: payload as never
+  })
+const get = (path: string, user = fx.USER_A) =>
+  app.inject({ method: 'GET', url: `${base}${path}`, headers: hdr(user) })
+const presence = async (r: string, user = fx.USER_A) =>
+  ((await get(`/presence?room=${encodeURIComponent(r)}`, user)).json().data?.peers ?? []) as Array<{
+    socket: string
+    user: string
+  }>
+
+describe('partner huddle doorway', () => {
+  it('joins an outside room the vendor is a member of, always on the SFU', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const res = await post('/join', { room: r })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().data).toMatchObject({
+      mode: 'sfu',
+      peers: [],
+      self: expect.stringMatching(/^partner:[0-9a-f-]{36}$/)
+    })
+    // Staff with the room open hear the roster; the vendor stream hears a chat_huddle event.
+    expect(sent.some(([to, ev]) => to === `chat:${r}` && ev === 'huddle:peers')).toBe(true)
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({
+        kind: 'chat',
+        orgId: fx.ORG_A.toUpperCase(),
+        room: r,
+        what: 'huddle'
+      })
+    )
+    // No platform line ever posts into an outside room.
+    expect(await d('chat_messages').where({ room: r })).toHaveLength(0)
+    const peers = await presence(r)
+    expect(peers.map((p) => p.socket)).toEqual([res.json().data.self])
+  })
+
+  it("404s an internal room and another org's room", async () => {
+    await d('nivaro_chat_channels').insert({
+      key: 'general-internal',
+      name: 'G',
+      visibility: 'open'
+    })
+    const other = await room('outside_group', [fx.USER_B, fx.STAFF], fx.ORG_B)
+    for (const r of ['ch:general-internal', other, 'ch:out-bbbbbbbbbbbb', 'global', 'dm:A:B']) {
+      const res = await post('/join', { room: r })
+      expect(res.statusCode).toBe(404)
+      expect(res.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Not found.' } })
+    }
+  })
+
+  it('a refused join answers 409 HUDDLE_REFUSED with its reason', async () => {
+    settingsHolder.outside = false
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const res = await post('/join', { room: r })
+    expect(res.statusCode).toBe(409)
+    expect(res.json()).toEqual({
+      error: { code: 'HUDDLE_REFUSED', message: 'Not available.', reason: 'outside-media-off' }
+    })
+    expect(await presence(r)).toEqual([])
+  })
+
+  it("404s a seat that is not the caller's (ping, state, leave, token)", async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.USER_A3, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    const guessed = 'partner:00000000-0000-4000-8000-000000000000'
+    for (const s of [seat, guessed]) {
+      expect((await post('/ping', { room: r, seat: s }, fx.USER_A3)).statusCode).toBe(404)
+      expect((await post('/state', { room: r, seat: s, muted: true }, fx.USER_A3)).statusCode).toBe(
+        404
+      )
+      expect((await post('/leave', { room: r, seat: s }, fx.USER_A3)).statusCode).toBe(404)
+      expect(
+        (
+          await get(
+            `/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(s)}`,
+            fx.USER_A3
+          )
+        ).statusCode
+      ).toBe(404)
+    }
+    // a staff socket id is never a partner seat
+    expect((await post('/ping', { room: r, seat: 'S1' })).statusCode).toBe(404)
+    const peers = await presence(r)
+    expect(peers.map((p) => p.socket)).toEqual([seat])
+    expect(peers[0]).toMatchObject({ muted: false })
+  })
+
+  it('pings, changes state and leaves its own seat', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    expect((await post('/ping', { room: r, seat })).statusCode).toBe(204)
+    const st = await post('/state', {
+      room: r,
+      seat,
+      muted: true,
+      screen: true,
+      camera: true,
+      hand: true
+    })
+    expect(st.statusCode).toBe(204)
+    const [me] = (await presence(r)) as Array<Record<string, unknown>>
+    expect(me).toMatchObject({ muted: true, screen: true })
+    expect(me.cam).toEqual(expect.any(String))
+    expect(me.hand_at).toEqual(expect.any(Number))
+    expect((await post('/state', { room: r, seat, camera: false, hand: false })).statusCode).toBe(
+      204
+    )
+    const [again] = (await presence(r)) as Array<Record<string, unknown>>
+    expect(again).toMatchObject({ cam: null, hand_at: null })
+    expect((await post('/state', { room: r, seat, muted: 'yes' })).statusCode).toBe(400)
+    expect((await post('/leave', { room: r, seat })).statusCode).toBe(204)
+    expect(await presence(r)).toEqual([])
+    // the huddle ended: its LiveKit room on the OUTSIDE server was closed
+    expect(sfu.deleted.at(-1)?.[0]).toMatchObject({ livekit_url: 'wss://vendors.example' })
+  })
+
+  it('evicts on the next ping once access is lost', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    await d('nivaro_chat_memberships').where({ room: r, user: fx.USER_A.toUpperCase() }).del()
+    chat.clearChatCaches()
+    expect((await post('/ping', { room: r, seat })).statusCode).toBe(404)
+    expect(sfu.removed).toContainEqual([
+      expect.objectContaining({ livekit_url: 'wss://vendors.example' }),
+      expect.any(String),
+      `${fx.USER_A}#${seat}`
+    ])
+    const staffPeers = (sent.filter(([, ev]) => ev === 'huddle:peers').at(-1)?.[2] ?? {}) as {
+      peers?: unknown[]
+    }
+    expect(staffPeers.peers).toEqual([])
+  })
+
+  it('a second tab takes the seat; the first seat is gone from presence', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const first = (await post('/join', { room: r })).json().data.self as string
+    const second = (await post('/join', { room: r })).json().data.self as string
+    expect(second).not.toBe(first)
+    expect((await presence(r)).map((p) => p.socket)).toEqual([second])
+    // The old tab learns at once through chat_huddle, and its next ping says the seat is gone.
+    expect(events.filter((e) => (e as { what?: string }).what === 'huddle').length).toBeGreaterThan(
+      1
+    )
+    expect((await post('/ping', { room: r, seat: first })).statusCode).toBe(404)
+    expect(sfu.removed.some((a) => a[2] === `${fx.USER_A}#${first}`)).toBe(true)
+  })
+
+  it('answers 429 HUDDLE_RATE_LIMITED past 60 calls a minute', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    let last = 0
+    for (let i = 0; i < PARTNER_HUDDLE_RATE_MAX; i++)
+      last = (await post('/ping', { room: r, seat })).statusCode
+    expect(last).toBe(429)
+    const res = await post('/ping', { room: r, seat })
+    expect(res.statusCode).toBe(429)
+    expect(res.json().error.code).toBe('HUDDLE_RATE_LIMITED')
+  })
+
+  it("mints a relay-only outside token only for the caller's own seat", async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    const res = await get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}`)
+    expect(res.statusCode).toBe(200)
+    const t = res.json().data
+    expect(t).toMatchObject({
+      url: 'wss://vendors.example',
+      identity: `${fx.USER_A}#${seat}`,
+      ttl_s: 120,
+      relay_only: true
+    })
+    const claims = verifyLiveKitToken(t.token, 'os')
+    expect(claims?.video.canPublishSources).toEqual(['microphone', 'camera', 'screen_share'])
+    expect(claims?.video.roomAdmin).toBeUndefined()
+    // never signed with the internal server's secret
+    expect(verifyLiveKitToken(t.token, 'is')).toBeNull()
+  })
+
+  it('refuses on a non-partner host and for staff sessions', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    expect((await post('/join', { room: r }, fx.USER_A, 'efp.example.com')).statusCode).toBe(404)
+    expect((await post('/join', { room: r }, fx.STAFF)).statusCode).toBe(404)
+    expect((await post('/join', { room: r }, '')).statusCode).toBe(401)
+  })
+
+  it('a vendor org team room is open to its members', async () => {
+    const r = await room('org_team', [fx.USER_A, fx.USER_A3])
+    const res = await post('/join', { room: r })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().data.mode).toBe('sfu')
+  })
+
+  it('a malformed body is INVALID', async () => {
+    expect((await post('/join', { room: 1 })).statusCode).toBe(400)
+    expect((await post('/join', { room: 'ch:out-0123456789ab', extra: 1 })).statusCode).toBe(400)
+  })
+
+  it('a read-only outside DM takes no call: join refused, a running seat evicted on its ping', async () => {
+    const r = await room('outside_dm', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    // Sam is no longer reachable staff for org A: the DM is read-only both ways.
+    hook = []
+    reach._resetPartnerReach()
+    reach._setPartnerReachEnabledCheck(async () => true)
+    reach.registerPartnerReach('ext', async () => hook)
+    chat.clearChatCaches()
+    expect((await post('/ping', { room: r, seat })).statusCode).toBe(404)
+    expect(sfu.removed.some((a) => a[2] === `${fx.USER_A}#${seat}`)).toBe(true)
+    const res = await post('/join', { room: r })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().error).toMatchObject({ code: 'HUDDLE_REFUSED', reason: 'no-access' })
+    expect(await presence(r)).toEqual([])
+  })
+
+  it('presence reads never spend the huddle limiter', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    for (let i = 0; i < PARTNER_HUDDLE_RATE_MAX + 5; i++)
+      expect((await get(`/presence?room=${encodeURIComponent(r)}`)).statusCode).toBe(200)
+    expect((await post('/ping', { room: r, seat })).statusCode).toBe(204)
+  })
+
+  it('camera takes a stream id or false', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    expect((await post('/state', { room: r, seat, camera: '{abc-123}' })).statusCode).toBe(204)
+    expect(((await presence(r))[0] as Record<string, unknown>).cam).toBe('{abc-123}')
+    expect((await post('/state', { room: r, seat, camera: false })).statusCode).toBe(204)
+    expect(((await presence(r))[0] as Record<string, unknown>).cam).toBeNull()
+    expect((await post('/state', { room: r, seat, camera: 'bad id!' })).statusCode).toBe(400)
+  })
+
+  it('the room hears the seat go before the media server drops it', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r })).json().data.self as string
+    events.length = 0
+    const order: string[] = []
+    const offOrder = bus.onPartnerEvent(() => order.push('frame'))
+    const { sfuRemoveParticipant } = await import('../../services/huddle-sfu.js')
+    vi.mocked(sfuRemoveParticipant).mockImplementationOnce(async () => {
+      order.push('evict')
+    })
+    await post('/leave', { room: r, seat })
+    offOrder()
+    await vi.waitFor(() => expect(order).toContain('evict'))
+    expect(order.indexOf('frame')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('frame')).toBeLessThan(order.indexOf('evict'))
+  })
+})

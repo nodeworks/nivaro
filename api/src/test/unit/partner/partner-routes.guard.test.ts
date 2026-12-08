@@ -196,7 +196,16 @@ const PARTNER_API = [
   'GET /api/partner/chat/files/:id',
   'GET /api/partner/chat/people',
   'POST /api/partner/presence/ping',
-  'POST /api/partner/presence/disconnect'
+  'POST /api/partner/presence/disconnect',
+  // Vendor chat part 2 (routes/partner/chat-huddle.ts): partner host, signed-in partner caller,
+  // the chat budget + the huddle limiter; outside rooms only, canSeeRoom on every call, a seat
+  // proven the caller's own on every call that names one.
+  'POST /api/partner/chat/huddle/join',
+  'POST /api/partner/chat/huddle/ping',
+  'POST /api/partner/chat/huddle/state',
+  'POST /api/partner/chat/huddle/leave',
+  'GET /api/partner/chat/huddle/presence',
+  'GET /api/partner/chat/huddle/token'
 ]
 /** The one partner route with no signed-in caller: accepting an invite. */
 const NO_SESSION = new Set(['POST /api/partner/invites/accept'])

@@ -188,7 +188,7 @@ const REDIS_SITES: Record<string, Entry> = {
     'phone push registration stamp: nvr:phone-push-reg:<currentTenantKey()>:<row>'
   ),
   'auth/login-limits.ts :: key': K('spent TOTP code: nvr:totp:used:<currentTenantKey()>:…'),
-  'services/huddle.ts :: k.session': K(
+  'services/huddle-seat.ts :: k.session': K(
     'huddle session id (also the LiveKit room salt): nvr:huddle:<tenant>:<room>'
   ),
   'services/idempotency.ts :: claim.redisKey': K(
