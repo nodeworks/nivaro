@@ -613,7 +613,7 @@ export function InboundMailView({ linkTo, onOpenMailLog, className }: InboundMai
             )
           )}
 
-          <div className='grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]'>
+          <div className='grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_380px]'>
             <Section
               title='Messages'
               data-inbound-messages=''
