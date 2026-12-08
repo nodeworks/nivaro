@@ -221,6 +221,20 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
     //    move within the window — never a first, honest drop.
     let mustMove = false
     const holdFor = new Set<string>()
+    // Review M-c: one answer per PERSON per pass — two stale identities of one person (a
+    // takeover leftover whose quiet removal failed) are one forced move, never first + repeat.
+    const forcedOnce = new Map<string, Promise<'first' | 'repeat'>>()
+    const forcedOf = (user: string): Promise<'first' | 'repeat'> => {
+      const key = up(user)
+      let p = forcedOnce.get(key)
+      if (!p) {
+        p = (deps.forced?.(user, room) ?? Promise.resolve('repeat' as const)).catch(
+          () => 'repeat' as const
+        )
+        forcedOnce.set(key, p)
+      }
+      return p
+    }
     for (const identity of identities) {
       const at = identity.indexOf('#')
       const user = at > 0 ? identity.slice(0, at) : ''
@@ -235,10 +249,7 @@ export function createOutsideReconciler(deps: OutsideReconcileDeps): OutsideReco
           if (await (deps.graceOf?.(user, room) ?? Promise.resolve(false)).catch(() => false))
             continue
           mustMove = true
-          const f = await (deps.forced?.(user, room) ?? Promise.resolve('repeat' as const)).catch(
-            () => 'repeat' as const
-          )
-          if (f === 'repeat') holdFor.add(user)
+          if ((await forcedOf(user)) === 'repeat') holdFor.add(user)
         }
       } else {
         mustMove = true

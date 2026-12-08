@@ -519,6 +519,17 @@ describe('superseded rooms and who moves a call (review I-B)', () => {
     expect(held).toEqual([])
   })
 
+  it('two stale identities of one person in one pass count as ONE forced move (review M-c)', async () => {
+    const w = world()
+    const { deps, rotated, held } = spied(w)
+    // A takeover leftover whose quiet removal failed, plus the newer identity, both unseated.
+    w.call(A, 'S1', [['U-STAFF', 'sock1']], ['U-VENDOR#partner:old', 'U-VENDOR#partner:new'])
+    await createOutsideReconciler(deps).reconcileRoom(A)
+    expect(w.removed.sort()).toEqual(['U-VENDOR#partner:new', 'U-VENDOR#partner:old'])
+    expect(rotated).toEqual([A])
+    expect(held).toEqual([])
+  })
+
   it('a repeat offender (second forced move in the window) is held off rejoining', async () => {
     const w = world()
     const { deps, rotated, held } = spied(w, { forcedBefore: ['U-VENDOR'] })
