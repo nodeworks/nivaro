@@ -33,6 +33,7 @@ export const connectedMailboxesDocs: DocSection = {
     {
       type: 'ul',
       items: [
+        'The card reads the app token once (and again on **Check again**) and says whether the app registration has **Mail.Read** as an application permission, and which mode each mailbox uses. With it granted, **Add a mailbox** reads an allow-listed address in app mode with no sign-in.',
         'Switch a mailbox between the two modes on its row at any time. The read position (the Graph delta link), the date reading starts from and the list of messages already handed over are kept, so nothing is skipped or repeated.',
         '**Check access** reads the mailbox’s inbox once (a single GET) in the chosen mode and shows Microsoft’s exact answer — for example `403 ErrorAccessDenied`, which in app mode means the app has no Mail.Read application permission for that mailbox.',
         'A delegated sign-in that cannot read the mailbox is refused at connect time and nothing is stored; the reason comes back on the Settings page.',
@@ -68,13 +69,14 @@ export const connectedMailboxesDocs: DocSection = {
         'Called once per new inbox message of every connected mailbox, inside the scheduled job `mailbox-read`, in the app’s own context.',
         'A message is handed over once: the same Graph message id, or the same internetMessageId under another id (a copy), is never handed over again.',
         '`attachments()` leaves out inline images, attached Outlook items, any file over 25 MB and whatever would take one message’s files past 50 MB in all. Call `attachments()` and `mime()` inside the handler — they fetch through Microsoft Graph when called.',
+        '`ctx.mailboxes.coreTakesReply(m)` answers true when core [inbound mail](#inbound-mail) will post this message itself (a person’s reply to a core email while inbound mail is live and posting replies from this mailbox); an extension that also handles replies skips those. Replies to emails an extension sent (Message-ID `nvr.ext.…`) are always left to the extension.',
         'A listener that throws, rejects or runs past 2 minutes is logged (a trimmed message only, never the error object); the other listeners and the next messages still run. If every listener fails, the message is tried again on later runs (5 attempts in all), so a listener must be safe to call again for the same message.'
       ]
     },
     { type: 'h2', id: 'connected-mailboxes-endpoints', text: 'Endpoints' },
     {
       type: 'pre',
-      code: `GET   /api/mailboxes                 # status + every mailbox (never the stored sign-in)
+      code: `GET   /api/mailboxes                 # status + every mailbox (never the stored sign-in); app_mail_read = the app token's Mail.Read role (?fresh=1 checks again)
 POST  /api/mailboxes/connect         # { mailbox, returnTo? } → { url } of the Microsoft sign-in (PKCE); Origin must be this app's
 POST  /api/mailboxes                 # { mailbox, auth_mode: "app" } → { connection, check } (403 MAILBOX_NOT_ALLOWED off the allowlist)
 POST  /api/mailboxes/check           # { mailbox, auth_mode: "connected" | "app" } → { ok, detail, graph_status, graph_code }
