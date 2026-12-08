@@ -18,21 +18,23 @@ export const inboundMailDocs: DocSection = {
         '**Mailbox**: which connected mailbox it acts on; empty = the address mail is sent from.',
         '**Post replies**: off = bounces and out-of-office replies only.',
         '**Record messages that match none of our emails**: turn on in ONE environment only (the one that owns the mailbox, usually production). Development, staging and production may read the same mailbox; each acts only on replies to its OWN emails, which it recognises by the Message-ID it sent.',
-        '**Suppress after**: hard bounces within 7 days that stop mail to an address (default 2, 1–10).',
+        '**Suppress after**: hard bounces within 7 days that stop mail to an address (default 2, 2–10). They must come from at least two DIFFERENT emails: one email bouncing, however many reports it gets, never stops mail.',
         'The server variable `INBOUND_MAIL=on|off` wins over the stored switch (on a Hub shared deployment, `off` turns every app off and `on` leaves each app’s switch to decide).'
       ]
     },
     { type: 'h2', id: 'inbound-mail-replies', text: 'Replies into the app' },
     {
       type: 'p',
-      text: 'Every email the app sends carries its own Message-ID, stored on the mail-log row. A reply names it (In-Reply-To / References), so the reply is matched to the exact email — and from it to the record or chat room — never by subject.'
+      text: 'Every email the app sends carries its own Message-ID, recorded beside its mail-log row (in `nivaro_mail_sends`; the mail log itself is never changed). A reply names it (In-Reply-To / References), so the reply is matched to the exact email — and from it to the record or chat room — never by subject.'
     },
     {
       type: 'ul',
       items: [
-        'The sender must be a person with an active account whose email is the From address, must have been a To/Cc recipient of that email, and the message must prove it came from them: Exchange marked it as sent inside the organisation, or a trusted Authentication-Results header shows a DMARC pass for the From domain.',
+        'The sender must be a person with an active account whose email is the From address, must have been a To/Cc recipient of that email (in test mode: of the ORIGINAL recipients, never the test inbox), and the message must prove it came from them: the TOPMOST, trusted Authentication-Results header says `dmarc=pass` with `header.from` = the From domain, compauth is not `fail`, and Microsoft Graph’s sender is the From address. Exchange’s “internal” stamp (AuthAs Internal) is never proof on its own: a dry run of a real mailbox found it on every message. A colleague whose domain does not pass DMARC is refused (recorded, not posted).',
         'The text is the new part of the reply only (Outlook’s quoted header block, “-----Original Message-----”, “On … wrote:” and trailing `>` lines are cut), at most 10,000 characters. An empty reply is refused.',
-        'It is posted through the normal paths AS that person: a comment needs them to see the record (the same User Scopes and row rules as on screen); a chat message needs them to be able to post in that room. Anything refused is recorded with the reason and a 500-character preview for administrators — nothing is posted.',
+        'It is posted through the normal paths AS that person: a comment needs them to see the record (the same User Scopes and row rules as on screen); a chat message needs them to be able to post in that room. Anything refused is recorded with the reason — nothing is posted. A proven sender’s refused reply to a record email keeps a 500-character preview for 7 days, which administrators open one at a time (**Show what they wrote**; every read is in the activity log). Chat emails and unproven mail never keep one.',
+        'Posting is safe to repeat: the comment carries the email’s key and the chat message its client id (both from the Message-ID), so a retry after a partial failure finds the first post instead of posting twice.',
+        'During maintenance mode nothing is posted; the message is tried again after it.',
         'Posted comments and messages carry a small mail icon: **Sent by email**.',
         'Files attached to the reply are not added; the posted text says how many were left out.',
         'Replies to emails an extension sent (Message-ID `nvr.ext.…`, for example a vendor bid) are left to that extension: EFP files vendor replies on the bid itself. Extensions can ask `ctx.mailboxes.coreTakesReply(message)` whether core will post a message, and skip it when it will.'
@@ -45,7 +47,7 @@ export const inboundMailDocs: DocSection = {
       rows: [
         [
           'Hard bounce (proven, see below)',
-          'Bounced, with the server’s reason',
+          'Bounced, with a fixed phrase for the status code (the report’s own words are never shown)',
           'Marked bad; after the set number within 7 days, suppressed — the app stops mailing it'
         ],
         ['Delivery delayed', 'Delayed', 'Unchanged'],
@@ -71,8 +73,9 @@ export const inboundMailDocs: DocSection = {
       items: [
         'It is a real delivery report (`multipart/report; report-type=delivery-status`), and the message it returns carries the exact Message-ID of the email it answers. A subject like “Undeliverable:” alone never counts.',
         'Only addresses that were To/Cc recipients of that email count; any other address named in the report is ignored.',
-        'It came from a mail server: either Microsoft Exchange inside the organisation (marked internal, sent by the system sender — the empty sender, or mailer-daemon / postmaster / MicrosoftExchange… at our own domain — and carrying Exchange’s non-delivery marks), or the postmaster of a RECIPIENT’s domain with a trusted SPF or DMARC pass for that same domain. Our own domain never counts on the second path.',
-        'When the server lists relays in `INBOUND_MAIL_REPORTING_MTAS`, the report’s Reporting-MTA must be one of them.'
+        'It came from a mail server: either our own Exchange (a system From — mailer-daemon / postmaster / MicrosoftExchange… — at our own domain with a trusted DMARC pass for it, the envelope null sender `Return-Path: <>`, and Exchange’s non-delivery marks: AuthAs Internal, AuthSource, an Originating message), or the postmaster of a RECIPIENT’s domain with a trusted SPF or DMARC pass for that same domain. Our own domain never counts on the second path. A From without @ is never taken for the null sender.',
+        'When the server lists relays in `INBOUND_MAIL_REPORTING_MTAS` (a tidy-up filter, not proof), the report’s Reporting-MTA must be one of them AND appear in the Received headers our own servers added.',
+        'Each address counts once per email, and an address is suppressed only after bounces on at least two different emails.'
       ]
     },
     {
@@ -82,13 +85,14 @@ export const inboundMailDocs: DocSection = {
     { type: 'h2', id: 'inbound-mail-page', text: 'The Inbound page' },
     {
       type: 'p',
-      text: '**Delivery → Inbound** (administrators): counts by kind and action over 24 hours / 7 days / 30 days, the message list with filters (kind, action, refused only, search by sender or subject) — each row says what was done and links to the record or room — bad and suppressed addresses with Clear, and the settings. Messages are kept 30 days; only refused replies keep a short preview, never whole bodies.'
+      text: '**Delivery → Inbound** (administrators): counts by kind and action over 24 hours / 7 days / 30 days, the message list with filters (kind, action, refused only, search by sender or subject) — each row says what was done and links to the record or room — bad and suppressed addresses with Clear, and the settings. The list follows the chosen period; the figures are buttons that filter it. Messages are kept 30 days (messages that match none of our emails 7 days); only refused replies keep a short preview, for 7 days, read one at a time and logged — never whole bodies.'
     },
     { type: 'h2', id: 'inbound-mail-endpoints', text: 'Endpoints' },
     {
       type: 'pre',
       code: `GET   /api/inbound-mail/summary?days=7        # counts by kind / action, bad + suppressed addresses, last message
-GET   /api/inbound-mail/messages              # ?kind=&action=&q=&before=&limit= (≤ 200) → { data, next }
+GET   /api/inbound-mail/messages              # ?days=&kind=&action=&q=&before=&limit= (≤ 200) → { data, next }; has_preview, never the words
+GET   /api/inbound-mail/messages/:id/preview  # a refused reply's words (≤ 7 days old); logged as inbound-mail-preview-read
 GET   /api/inbound-mail/addresses?status=bad|suppressed
 POST  /api/inbound-mail/addresses/clear       # { address }
 GET   /api/inbound-mail/settings
@@ -96,7 +100,7 @@ PATCH /api/inbound-mail/settings              # { enabled?, mode?, mailbox?, pos
     },
     {
       type: 'note',
-      text: 'Administrators only. Tables (migration 608): `nivaro_mail_inbound` (one row per message acted on or recorded), `nivaro_mail_address_status` (per address), and `message_id` / `delivery_status` / `delivery_detail` / `delivery_at` on `nivaro_mail_log`. A database behind 608 keeps sending mail; inbound mail does nothing there.'
+      text: 'Administrators only. Tables (migration 608, all new — `nivaro_mail_log` is not altered): `nivaro_mail_sends` (one row per send with our Message-ID: recipients, the original recipients in test mode, delivery status; the mail log reads its chips from it), `nivaro_mail_inbound` (one row per message acted on or recorded), `nivaro_mail_address_status` (per address). A database behind 608 keeps sending mail; inbound mail does nothing there.'
     }
   ]
 }

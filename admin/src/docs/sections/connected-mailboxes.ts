@@ -21,14 +21,18 @@ export const connectedMailboxesDocs: DocSection = {
         ],
         [
           'App permission (application)',
-          'No sign-in: Nivaro uses the app registration’s own token (client credentials), the same registration directory lookups use.',
+          'No sign-in: Nivaro uses an app registration’s own token (client credentials). Recommended: a SEPARATE registration that holds only Mail.Read (`MAILBOX_APP_CLIENT_ID` + `MAILBOX_APP_CLIENT_SECRET`, same Entra tenant); with them unset it is the sign-in registration directory lookups use.',
           'The application permission **Mail.Read** with admin consent, AND the address listed in the server’s `MAILBOX_APP_ALLOWLIST`.'
         ]
       ]
     },
     {
       type: 'warn',
-      text: 'Application Mail.Read lets the app read EVERY mailbox in the Microsoft tenant, not just this one, unless an Exchange application access policy (or RBAC for Applications in Exchange Online) limits it. Set such a policy so the app can open only the mailboxes it needs. Nivaro adds its own limit: app mode reads only the addresses the server lists in `MAILBOX_APP_ALLOWLIST` (comma list; `MAILBOX_APP_ALLOWLIST_FILE` works too). Unset = app mode is refused, and an address taken off the list stops being read at the next run.'
+      text: 'Application Mail.Read lets the app read EVERY mailbox in the Microsoft tenant, not just this one, unless an Exchange application access policy (or RBAC for Applications in Exchange Online) limits it. Set such a policy so the app can open only the mailboxes it needs. Nivaro adds its own limit: app mode reads only the addresses the server lists in `MAILBOX_APP_ALLOWLIST` (comma list; `MAILBOX_APP_ALLOWLIST_FILE` works too). Unset = app mode is refused, and an address taken off the list stops being read at the next run. App mode is refused on a Hub shared deployment (one app’s permission would read mail for every app on it).'
+    },
+    {
+      type: 'p',
+      text: 'The card and the readiness check `mailbox-read` find out how far the app’s permission actually reaches: they open ONE mailbox that is not on the list (`MAILBOX_APP_PROBE_ADDRESS` first, else an active person of the app at the list’s domain — the inbox folder id only, never a message). If it opens, both warn: “This app can read every mailbox in the organisation. Ask your Exchange admins to limit it to the listed mailboxes.” A 403 means an Exchange application access policy limits it. Checked at most every 10 minutes.'
     },
     {
       type: 'ul',
@@ -46,7 +50,7 @@ export const connectedMailboxesDocs: DocSection = {
     { type: 'h2', id: 'connected-mailboxes-health', text: 'When a mailbox cannot be read' },
     {
       type: 'p',
-      text: 'When every listening extension fails on a message (an error or a 2-minute hang), it is not counted as handed over: the next runs fetch it again by its Graph id and try once more, up to 5 attempts in all; after that it is marked failed, shown as “N messages could not be handed over” on the mailbox row, and the readiness check warns. The message itself stays in the mailbox. When at least one extension took it, it counts as handed over (the others are not repeated). A failed read is stored on the mailbox and shown on its row. Administrators get one notification per failure streak (not one every five minutes); the next good read ends the streak. The readiness check **Connected mailboxes are being read** (`mailbox-read`) warns while a mailbox has an error, or has not been read for 30 minutes while an extension listens. A delegated sign-in is tied to the person who connected it: company sign-in policy, a password change or leaving the company can end it — connect it again from the row (**Reconnect…**), or switch the mailbox to the app permission.'
+      text: 'When a listening extension fails on a message (an error or a 2-minute hang), the message is not counted as handed over: the next runs fetch it again by its Graph id and give it to the extensions that failed, up to 5 attempts in all; after that it is marked failed, shown as “N messages could not be handed over” (per extension) on the mailbox row, and the readiness check warns. The message itself stays in the mailbox. A failed read is stored on the mailbox and shown on its row. Administrators get one notification per failure streak (not one every five minutes); the next good read ends the streak. The readiness check **Connected mailboxes are being read** (`mailbox-read`) warns while a mailbox has an error, or has not been read for 30 minutes while an extension listens. A delegated sign-in is tied to the person who connected it: company sign-in policy, a password change or leaving the company can end it — connect it again from the row (**Reconnect…**), or switch the mailbox to the app permission.'
     },
     {
       type: 'h2',
@@ -70,7 +74,8 @@ export const connectedMailboxesDocs: DocSection = {
         'A message is handed over once: the same Graph message id, or the same internetMessageId under another id (a copy), is never handed over again.',
         '`attachments()` leaves out inline images, attached Outlook items, any file over 25 MB and whatever would take one message’s files past 50 MB in all. Call `attachments()` and `mime()` inside the handler — they fetch through Microsoft Graph when called.',
         '`ctx.mailboxes.coreTakesReply(m)` answers true when core [inbound mail](#inbound-mail) will post this message itself (a person’s reply to a core email while inbound mail is live and posting replies from this mailbox); an extension that also handles replies skips those. Replies to emails an extension sent (Message-ID `nvr.ext.…`) are always left to the extension.',
-        'A listener that throws, rejects or runs past 2 minutes is logged (a trimmed message only, never the error object); the other listeners and the next messages still run. If every listener fails, the message is tried again on later runs (5 attempts in all), so a listener must be safe to call again for the same message.'
+        "A listener returns nothing (it took the message) or `'skipped'` (not its message: another mailbox, a message it does not handle, switched off). A listener that throws, rejects or runs past 2 minutes is logged (a trimmed message only, never the error object) and FAILED; the other listeners and the next messages still run.",
+        'Each listener’s answer is kept per message. A message is handed over only when no listener failed on it; otherwise later runs hand it again to the failed listeners only (5 attempts in all) — a listener that took it or skipped it is never called again for it. A listener must still be safe to call again for a message it failed on.'
       ]
     },
     { type: 'h2', id: 'connected-mailboxes-endpoints', text: 'Endpoints' },
