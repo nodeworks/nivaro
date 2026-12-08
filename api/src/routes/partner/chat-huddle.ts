@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Server } from 'socket.io'
+import { authenticate } from '../../middleware/authenticate.js'
 import { canSeeRoom } from '../../services/chat.js'
 import { OUTSIDE_ROOM_RE } from '../../services/chat-outside.js'
 import {
@@ -33,7 +34,7 @@ import { partnerHuddleRate } from '../../services/partner/huddle-rate.js'
 import type { PartnerCaller } from '../../services/partner/types.js'
 import { currentTenantKey, tenantScopedRoom } from '../../services/tenant-rooms.js'
 import type { User } from '../../types.js'
-import { partnerChatChain } from './chat.js'
+import { requirePartnerCaller } from './guard.js'
 
 /**
  * The partner huddle doorway (vendor chat part 2): /api/partner/chat/huddle/*, the ONLY way a
@@ -55,9 +56,11 @@ import { partnerChatChain } from './chat.js'
  *   GET  /token?room=&seat=&relay=1       → {data: {url, token, room, identity, ttl_s: 120,
  *                                            relay_only: true}}
  *
- * Preconditions on every route: the partner host, a signed-in partner caller, the partner chat
- * budget (a call never spends the shared partner API budget bid replies use) and — on every route
- * but the presence read and the leave — the huddle limiter (60 a minute, 429 HUDDLE_RATE_LIMITED). A read-only
+ * Preconditions on every route: the partner host, a signed-in partner caller and a huddle budget
+ * of its own (review M-1: never the partner chat budget, which a lively conversation could spend
+ * and so drop the vendor from their own call, nor the shared partner API budget bid replies use):
+ * 60 a minute on join, ping, state, token and ring answer; 180 a minute on presence reads and the
+ * leave (429 HUDDLE_RATE_LIMITED). A read-only
  * outside room (reach lost, organisation or person off) takes no call. A refused join is 409
  * `{error: {code: 'HUDDLE_REFUSED', message: 'Not available.', reason}}`.
  */
@@ -73,20 +76,29 @@ export function huddleRefusedBody(reason: string): {
   return { error: { code: 'HUDDLE_REFUSED', message: 'Not available.', reason } }
 }
 
-/** preHandler (after the chat chain): the huddle limiter, fail closed. */
-async function partnerHuddleRateLimit(req: FastifyRequest, reply: FastifyReply) {
-  const userId = req.partnerCaller?.userId ?? req.user?.id
-  if (!userId) return reply.code(404).send(partnerErrorBody('NOT_FOUND'))
-  const redis = (req.server as { redis?: FastifyRequest['server']['redis'] }).redis
-  const over = await partnerHuddleRate(redis as never, currentTenantKey(), String(userId))
-  if (over === 'RATE_LIMITED')
-    return reply.code(PARTNER_ERROR_STATUS.RATE_LIMITED).send({
-      error: { code: 'HUDDLE_RATE_LIMITED', message: PARTNER_ERROR_MESSAGE.RATE_LIMITED }
-    })
-  if (over) return reply.code(PARTNER_ERROR_STATUS[over]).send(partnerErrorBody(over))
+/** preHandler (after requirePartnerCaller): one of the huddle budgets, fail closed. */
+function huddleBudget(kind: 'call' | 'read') {
+  return async function partnerHuddleRateLimit(req: FastifyRequest, reply: FastifyReply) {
+    const userId = req.partnerCaller?.userId ?? req.user?.id
+    if (!userId) return reply.code(404).send(partnerErrorBody('NOT_FOUND'))
+    const redis = (req.server as { redis?: FastifyRequest['server']['redis'] }).redis
+    const over = await partnerHuddleRate(redis as never, currentTenantKey(), String(userId), kind)
+    if (over === 'RATE_LIMITED')
+      return reply.code(PARTNER_ERROR_STATUS.RATE_LIMITED).send({
+        error: { code: 'HUDDLE_RATE_LIMITED', message: PARTNER_ERROR_MESSAGE.RATE_LIMITED }
+      })
+    if (over) return reply.code(PARTNER_ERROR_STATUS[over]).send(partnerErrorBody(over))
+  }
 }
 
-const chain = [...partnerChatChain, partnerHuddleRateLimit]
+// Review M-1: a call never spends the partner CHAT budget (a busy conversation could otherwise
+// starve the heartbeat and drop the vendor from their own call); calls have their own budgets.
+/** The call budget (join, ping, state, token, ring answer). */
+export const partnerHuddleCallLimit = huddleBudget('call')
+/** The roster-read budget (presence reads and the leave). */
+export const partnerHuddleReadLimit = huddleBudget('read')
+const chain = [authenticate, requirePartnerCaller, partnerHuddleCallLimit]
+const readChain = [authenticate, requirePartnerCaller, partnerHuddleReadLimit]
 
 function bodyOf(req: FastifyRequest, keys: readonly string[]): Record<string, unknown> {
   const b = req.body
@@ -235,9 +247,9 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     return reply.code(204).send()
   })
 
-  // A goodbye always lands: the leave (also the page-close keepalive) never spends the huddle
-  // limiter — refusing it would leave the seat in everyone's call for up to 45 s.
-  app.post('/chat/huddle/leave', { preHandler: partnerChatChain }, async (req, reply) => {
+  // A goodbye always lands: the leave (also the page-close keepalive) never spends the call
+  // budget — refusing it would leave the seat in everyone's call for up to 45 s.
+  app.post('/chat/huddle/leave', { preHandler: readChain }, async (req, reply) => {
     const { caller, user } = who(req)
     const b = bodyOf(req, ['room', 'seat'])
     const room = roomKey(b.room)
@@ -248,9 +260,9 @@ export async function partnerChatHuddleRoutes(app: FastifyInstance): Promise<voi
     return reply.code(204).send()
   })
 
-  // A roster read spends the chat budget only, never the huddle limiter: a busy call's reads
-  // must not starve its state changes.
-  app.get('/chat/huddle/presence', { preHandler: partnerChatChain }, async (req, reply) => {
+  // A roster read spends the read budget, never the call budget: a busy call's reads must not
+  // starve its state changes.
+  app.get('/chat/huddle/presence', { preHandler: readChain }, async (req, reply) => {
     const { user } = who(req)
     const room = await visibleRoom(user, (req.query as { room?: unknown }).room)
     const peers = await huddlePeers(roster(), tenant(), room)

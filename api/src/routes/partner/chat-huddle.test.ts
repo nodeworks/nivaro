@@ -202,7 +202,10 @@ const cfg = await import('../../services/partner/config.js')
 const bus = await import('../../services/partner/bus.js')
 const { verifyLiveKitToken } = await import('../../services/huddle-sfu.js')
 const { clearRingTimersForTests } = await import('../../services/huddle-ring.js')
-const { PARTNER_HUDDLE_RATE_MAX } = await import('../../services/partner/huddle-rate.js')
+const { PARTNER_HUDDLE_RATE_MAX, PARTNER_HUDDLE_READ_MAX } = await import(
+  '../../services/partner/huddle-rate.js'
+)
+const { PARTNER_CHAT_RATE_MAX } = await import('../../services/partner/chat-limit.js')
 
 let app: FastifyInstance
 let d: Knex
@@ -598,6 +601,34 @@ describe('partner huddle doorway', () => {
     for (let i = 0; i < PARTNER_HUDDLE_RATE_MAX + 5; i++)
       expect((await get(`/presence?room=${encodeURIComponent(r)}`)).statusCode).toBe(200)
     expect((await post('/ping', { room: r, seat })).statusCode).toBe(204)
+  })
+
+  it('a live call never spends the chat budget (review M-1): chat cannot drop the call', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    const seat = (await post('/join', { room: r, relay: true })).json().data.self as string
+    // The person's chat budget is spent (a lively conversation).
+    redis.store.set(`nvr:partner-chat::${fx.USER_A.toLowerCase()}`, String(PARTNER_CHAT_RATE_MAX))
+    expect((await post('/ping', { room: r, seat })).statusCode).toBe(204)
+    expect((await post('/state', { room: r, seat, muted: true })).statusCode).toBe(204)
+    expect(
+      (await get(`/token?room=${encodeURIComponent(r)}&seat=${encodeURIComponent(seat)}&relay=1`))
+        .statusCode
+    ).toBe(200)
+    expect((await get(`/presence?room=${encodeURIComponent(r)}`)).statusCode).toBe(200)
+    expect((await post('/leave', { room: r, seat })).statusCode).toBe(204)
+    // …and the call's traffic never counted against chat.
+    expect(redis.store.get(`nvr:partner-chat::${fx.USER_A.toLowerCase()}`)).toBe(
+      String(PARTNER_CHAT_RATE_MAX)
+    )
+  })
+
+  it('roster reads and leaves have their own budget (a loop still stops)', async () => {
+    const r = await room('outside_group', [fx.USER_A, fx.STAFF])
+    let last = 0
+    for (let i = 0; i <= PARTNER_HUDDLE_READ_MAX; i++)
+      last = (await get(`/presence?room=${encodeURIComponent(r)}`)).statusCode
+    expect(last).toBe(429)
+    expect(PARTNER_HUDDLE_READ_MAX).toBeGreaterThanOrEqual(120)
   })
 
   it('camera takes a stream id or false', async () => {

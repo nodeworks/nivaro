@@ -388,10 +388,22 @@ describe('partnerApiRoutes: the per-user limit', () => {
     const { partnerChatRateLimit } = await import('./chat.js')
     const isChat = (key: string) =>
       key.includes(' /api/partner/chat/') || key.includes(' /api/partner/presence/')
-    const chat = routes.filter((r) => isChat(r.key))
+    // Calls (routes/partner/chat-huddle.ts) have budgets of their own (review M-1): a busy
+    // conversation must never spend the budget that keeps the person in their call.
+    const { partnerHuddleCallLimit, partnerHuddleReadLimit } = await import('./chat-huddle.js')
+    const isHuddle = (key: string) => key.includes(' /api/partner/chat/huddle/')
+    const chat = routes.filter((r) => isChat(r.key) && !isHuddle(r.key))
     expect(chat.length).toBeGreaterThan(15)
     for (const r of chat) {
       expect(r.pre, r.key).toContain(partnerChatRateLimit)
+      expect(r.pre, r.key).not.toContain(partnerApiRateLimit)
+    }
+    const huddle = routes.filter((r) => isHuddle(r.key))
+    expect(huddle.length).toBe(7)
+    for (const r of huddle) {
+      const own = r.pre.includes(partnerHuddleCallLimit) || r.pre.includes(partnerHuddleReadLimit)
+      expect(own, r.key).toBe(true)
+      expect(r.pre, r.key).not.toContain(partnerChatRateLimit)
       expect(r.pre, r.key).not.toContain(partnerApiRateLimit)
     }
     const open = routes

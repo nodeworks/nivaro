@@ -223,7 +223,7 @@ export const partnerChatGuide: DocSection = {
       type: 'ul',
       items: [
         'Chat and presence have their own budget: 600 calls per person per 5 minutes (`nvr:partner-chat:<tenant>:<user>`). They never spend the shared partner API budget (300 / 5 min), and a spent API budget never stops chat.',
-        'Calls spend the same partner chat budget, plus a huddle limit of 60 calls per person per minute on join, ping, state, token and ring answer (429 `HUDDLE_RATE_LIMITED`). Presence reads and leaving never count against the huddle limit.',
+        'Calls never spend the partner chat budget, so a busy conversation can never drop someone from their own call. They have budgets of their own, per person: 60 a minute on join, ping, state, token and ring answer, and 180 a minute on presence reads and leaving (429 `HUDDLE_RATE_LIMITED`).',
         'A new-message notice to a partner person (category `partner`, link `/chat?room=…`) is sent at most once per room per 10 minutes.',
         'Messages ≤ 8000 characters; groups ≤ 20 people.',
         'Fail closed: when a partner lookup fails, staff see no outside room and sends answer 503 `OUTSIDE_CHECK_FAILED`.'
