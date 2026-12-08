@@ -120,6 +120,66 @@ describe('Team insights', () => {
     }
   })
 
+  it('last active falls back to the heartbeat, then to activity in this organisation only', async () => {
+    const ago = (min: number) => new Date(Date.now() - min * 60_000)
+    // MOVER acted under Bolt a minute ago: that is Bolt's, never Acme's.
+    await d('nivaro_partner_activity').insert({
+      org_id: seed.ORG_B,
+      user_id: seed.MOVER,
+      action: 'read',
+      collection: 'quotes',
+      item: '8',
+      created_at: ago(1)
+    })
+    // A heartbeat with no active time yet (idle since sign-in) still says when they were seen.
+    await d('nivaro_partner_presence').insert({
+      user_id: seed.CAT,
+      is_online: false,
+      is_idle: true,
+      last_seen: ago(40),
+      last_active: null,
+      display_name: 'Cat Bolt'
+    })
+    try {
+      const acme = await insights.orgInsights(seed.ORG_A, 7)
+      const at = (id: string) => acme.people.find((p) => p.user_id === id)?.last_active ?? null
+      // Ann: the heartbeat's own last active time.
+      expect(Date.now() - Date.parse(at(seed.ANN) as string)).toBeLessThan(2 * 60_000)
+      // Bob: no heartbeat; his newest partner activity in Acme (14 minutes ago).
+      const bob = Date.now() - Date.parse(at(seed.BOB) as string)
+      expect(bob).toBeGreaterThan(13 * 60_000)
+      expect(bob).toBeLessThan(15 * 60_000)
+      // Mover: nothing in Acme, and Bolt's row never shows here.
+      expect(at(seed.MOVER)).toBeNull()
+      // Cat (Bolt): last seen from the heartbeat; newer Bolt activity (15 min) wins over it.
+      const bolt = await insights.orgInsights(seed.ORG_B, 7)
+      const cat =
+        Date.now() -
+        Date.parse(bolt.people.find((p) => p.user_id === seed.CAT)?.last_active as string)
+      expect(cat).toBeGreaterThan(14 * 60_000)
+      expect(cat).toBeLessThan(16 * 60_000)
+      await d('nivaro_partner_activity')
+        .where({ org_id: seed.ORG_B, user_id: seed.CAT })
+        .update({
+          created_at: ago(90)
+        })
+      const later = await insights.orgInsights(seed.ORG_B, 7)
+      const seen =
+        Date.now() -
+        Date.parse(later.people.find((p) => p.user_id === seed.CAT)?.last_active as string)
+      expect(seen).toBeGreaterThan(39 * 60_000)
+      expect(seen).toBeLessThan(41 * 60_000)
+    } finally {
+      await d('nivaro_partner_activity').where({ org_id: seed.ORG_B, user_id: seed.MOVER }).delete()
+      await d('nivaro_partner_activity')
+        .where({ org_id: seed.ORG_B, user_id: seed.CAT })
+        .update({
+          created_at: ago(15)
+        })
+      await d('nivaro_partner_presence').where({ user_id: seed.CAT }).delete()
+    }
+  })
+
   it('an unknown organisation is 404', async () => {
     await expect(
       insights.orgInsights('99999999-9999-4999-8999-999999999999', 7)
