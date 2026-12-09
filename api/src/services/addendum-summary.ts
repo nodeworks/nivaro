@@ -11,6 +11,14 @@ import { selectInChunks, whereInList } from './db-batch.js'
 export interface AddendumSummary {
   active: number
   total: number
+  /** Completed addendums (status 'approved' — set when the addendum's own
+   *  pipeline reaches its terminal step; legacy addendums were imported as
+   *  approved, the ones still in flight at cutover as 'draft'). */
+  completed: number
+  /** Net change of every completed addendum: sum of new_amount −
+   *  previous_amount (a missing amount counts as 0), rounded to cents. The
+   *  same figure the EFP workflows.increase_amount rollup is built from. */
+  completed_net: number
   latest: {
     id: string
     title: string | null
@@ -219,6 +227,11 @@ async function activeAddendumInstancesQuery(
   return out
 }
 
+const amountOf = (v: unknown): number => {
+  const n = Number(v)
+  return v == null || v === '' || !Number.isFinite(n) ? 0 : n
+}
+
 export async function addendumSummaryBatch(
   collection: string,
   ids: string[],
@@ -231,7 +244,16 @@ export async function addendumSummaryBatch(
     database('nivaro_addendums')
       .where({ parent_collection: collection })
       .modify((qb) => whereInList(qb, 'parent_id', chunk))
-      .select('id', 'parent_id', 'title', 'status', 'cost_impact', 'created_at')
+      .select(
+        'id',
+        'parent_id',
+        'title',
+        'status',
+        'cost_impact',
+        'previous_amount',
+        'new_amount',
+        'created_at'
+      )
       .orderBy('created_at', 'desc')
   )) as Array<{
     id: string
@@ -239,13 +261,28 @@ export async function addendumSummaryBatch(
     title: string | null
     status: string
     cost_impact: number | string | null
+    previous_amount?: number | string | null
+    new_amount?: number | string | null
     created_at: Date | string | null
   }>
   for (const r of rows) {
     const key = String(r.parent_id)
-    const cur = out.get(key) ?? { active: 0, total: 0, latest: null }
+    const cur = out.get(key) ?? {
+      active: 0,
+      total: 0,
+      completed: 0,
+      completed_net: 0,
+      latest: null
+    }
     cur.total += 1
     if (!FINAL_ADDENDUM_STATUSES.has(String(r.status))) cur.active += 1
+    if (String(r.status) === 'approved') {
+      cur.completed += 1
+      cur.completed_net =
+        Math.round(
+          (cur.completed_net + amountOf(r.new_amount) - amountOf(r.previous_amount)) * 100
+        ) / 100
+    }
     if (!cur.latest) {
       cur.latest = {
         id: String(r.id),
