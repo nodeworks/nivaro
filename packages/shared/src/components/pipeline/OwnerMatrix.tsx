@@ -11,7 +11,15 @@ import { ConfigReachNote } from '../ConfigReachNote'
 import { UserAvatar } from '../UserAvatar'
 import { Button } from '../ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
+import { CopyFromProjectButton, CopyStageBar, copyRequestBody } from './OwnerCopyFromProject'
 import { OwnerRecordTrial } from './OwnerRecordTrial'
+import {
+  type CopyAction,
+  type CopyPlan,
+  copySourceOptions,
+  stagedCellKey,
+  stagedGroupsMap
+} from './owner-copy-stage'
 import {
   cloneGroupsMap,
   type DraftSaveOp,
@@ -300,7 +308,15 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
   // Draft mode: cell edits change a local copy (nothing is written) until Save.
   // The record trial below resolves owners under it (owner-preview).
   const [draft, setDraft] = useState<PipelineOwnerGroupsMap | null>(null)
-  const matrixMap = draft ?? groupsMap
+  // Copy from another project: the server's dry-run plan, shown on the matrix (read-only)
+  // until Save (bound to its plan_hash) or Discard.
+  const [copyStage, setCopyStage] = useState<CopyPlan | null>(null)
+  const [copyStale, setCopyStale] = useState(false)
+  const staged = useMemo(
+    () => (copyStage ? stagedGroupsMap(groupsMap, copyStage, states, templateId) : null),
+    [copyStage, groupsMap, states, templateId]
+  )
+  const matrixMap = staged?.map ?? draft ?? groupsMap
   const delta = useMemo(() => draftDelta(groupsMap, draft), [groupsMap, draft])
   const scopeDims = useScopeDimensions()
   const firstCollection = bindings[0]?.collection ?? ''
@@ -461,6 +477,15 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
 
   const [filterValues, setFilterValues] = useState<Record<number, string>>({})
   const [searchTerms, setSearchTerms] = useState<Record<number, string>>({})
+  // The staged copy is FOR the project picked in the filter: picking another drops it.
+  const copyTargetDim = copyStage ? colFilterDims.find((d) => d.field === copyStage.field) : null
+  const copyTargetNow = copyTargetDim ? (filterValues[copyTargetDim.id] ?? '') : ''
+  useEffect(() => {
+    if (copyStage && copyTargetNow.trim() !== copyStage.to.trim()) {
+      setCopyStage(null)
+      setCopyStale(false)
+    }
+  }, [copyStage, copyTargetNow])
 
   // Fetch items for each col-filter dim's terminal collection
   // Cascading option filters (migration 285): a dimension's cascade rules
@@ -1065,6 +1090,53 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
   })
   const draftOps = useMemo(() => draftSaveOps(groupsMap, draft), [groupsMap, draft])
 
+  const allColFilterItems = () =>
+    colFilterItemQueries.flatMap((q) => (q.data as Record<string, unknown>[] | undefined) ?? [])
+
+  // Save the staged copy: the same request, bound to the reviewed plan. A matrix that moved
+  // since answers 409 with the fresh plan, which replaces the stage for another look.
+  const saveCopy = useMutation({
+    mutationFn: async (plan: CopyPlan) => {
+      const dim = colFilterDims.find((d) => d.field === plan.field)
+      const toId = dim ? getIdValue(dim, plan.to, undefined, allColFilterItems()) : null
+      return client.request<{ data: { applied: boolean; counts: CopyPlan['counts'] } }>(
+        post(`/pipelines/${templateId}/owner-groups/copy-project`, {
+          ...copyRequestBody(plan.field, plan.from, plan.to, toId, plan.mode),
+          dry_run: false,
+          plan_hash: plan.plan_hash
+        })
+      )
+    },
+    onSuccess: (r, plan) => {
+      setCopyStage(null)
+      setCopyStale(false)
+      invalidate()
+      void qc.invalidateQueries({ queryKey: ['owner-matrix-versions', templateId] })
+      void qc.invalidateQueries({ queryKey: ['owner-preview', templateId] })
+      const c = r.data.counts
+      toast.success(`Owners copied from ${plan.from} to ${plan.to}`, {
+        description: [
+          c.create && `${c.create} override${c.create === 1 ? '' : 's'} added`,
+          c.replace && `${c.replace} replaced`
+        ]
+          .filter(Boolean)
+          .join(', ')
+      })
+    },
+    onError: (err) => {
+      const e = err as { code?: string | null; response?: { data?: CopyPlan } }
+      if (e.code === 'OWNER_COPY_STALE' && e.response?.data?.plan_hash) {
+        setCopyStage(e.response.data)
+        setCopyStale(true)
+        return
+      }
+      if (e.code === 'OWNER_COPY_STALE') invalidate()
+      toastError(err, 'Could not save the copied owners')
+    }
+  })
+  // Optional (override) dimensions with a value picked: the project a copy would go TO.
+  const copyTargets = colFilterDims.filter((d) => !d.required && filterValues[d.id])
+
   const unmetRequired = colFilterDims.filter((d) => d.required && !filterValues[d.id])
 
   if (!rowDim) return null
@@ -1153,7 +1225,27 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
             </>
           )}
           <div className='ml-auto flex shrink-0 items-center gap-2'>
-            {!draft && (
+            {!draft &&
+              !copyStage &&
+              copyTargets.map((d) => (
+                <CopyFromProjectButton
+                  key={d.id}
+                  templateId={templateId}
+                  field={d.field}
+                  label={d.label}
+                  target={filterValues[d.id]}
+                  targetIdValue={getIdValue(d, filterValues[d.id], undefined, allColFilterItems())}
+                  sources={copySourceOptions(groupsMap, d.field, filterValues[d.id])}
+                  disabled={unmetRequired.length > 0}
+                  onStaged={(plan) => {
+                    setBulkOpen(false)
+                    setExpandedCell(null)
+                    setCopyStale(false)
+                    setCopyStage(plan)
+                  }}
+                />
+              ))}
+            {!draft && !copyStage && (
               <button
                 type='button'
                 onClick={() => setBulkOpen((v) => !v)}
@@ -1162,7 +1254,7 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
                 ＋ Add a user to many cells…
               </button>
             )}
-            {!draft && (
+            {!draft && !copyStage && (
               <button
                 type='button'
                 data-tip='Edit the matrix without saving, and try the changes on a record first'
@@ -1220,6 +1312,20 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
             />
           )}
         </div>
+      )}
+
+      {copyStage && (
+        <CopyStageBar
+          plan={copyStage}
+          rowLabel={rowDim.label}
+          saving={saveCopy.isPending}
+          stale={copyStale}
+          onDiscard={() => {
+            setCopyStage(null)
+            setCopyStale(false)
+          }}
+          onSave={() => saveCopy.mutate(copyStage)}
+        />
       )}
 
       <OwnerRecordTrial
@@ -1292,6 +1398,9 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
                     const users = group?.users ?? []
                     const isExpanded =
                       expandedCell?.stateId === s.id && expandedCell?.rowValue === row.value
+                    const copyAction: CopyAction | undefined = staged?.cells.get(
+                      stagedCellKey(s.id, row.value)
+                    )
                     const showOverrideDot =
                       !isInherited &&
                       colFilterDims.some((d) => !d.required) &&
@@ -1300,29 +1409,31 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
                     return (
                       <td
                         key={s.id}
+                        data-copy-action={copyAction}
+                        data-tip={copyAction ? COPY_CELL_TIP[copyAction] : undefined}
                         className={`border-b border-r border-slate-200 bg-white px-2 py-1.5 last:border-r-0 transition-colors dark:border-border dark:bg-card ${
-                          // Locked (required filters unset): gate the INTERACTION,
-                          // not the contrast — the banner above explains why, and
-                          // an opacity fade made the whole grid illegible.
-                          unmetRequired.length > 0
+                          // Locked (required filters unset, or a copy staged): gate the
+                          // INTERACTION, not the contrast — the banner above explains why,
+                          // and an opacity fade made the whole grid illegible.
+                          unmetRequired.length > 0 || copyStage
                             ? 'cursor-not-allowed select-none'
                             : 'cursor-pointer hover:bg-nvr-cyan/5'
-                        } ${isExpanded ? 'bg-nvr-cyan/5' : ''}`}
+                        } ${isExpanded ? 'bg-nvr-cyan/5' : ''} ${copyAction ? COPY_CELL_CLASS[copyAction] : ''}`}
                         onClick={() => {
-                          if (unmetRequired.length > 0) return
+                          if (unmetRequired.length > 0 || copyStage) return
                           setExpandedCell(
                             isExpanded ? null : { stateId: s.id, rowValue: row.value }
                           )
                         }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
-                            if (unmetRequired.length > 0) return
+                            if (unmetRequired.length > 0 || copyStage) return
                             setExpandedCell(
                               isExpanded ? null : { stateId: s.id, rowValue: row.value }
                             )
                           }
                         }}
-                        tabIndex={unmetRequired.length > 0 ? -1 : 0}
+                        tabIndex={unmetRequired.length > 0 || copyStage ? -1 : 0}
                       >
                         <div className='flex flex-wrap items-center gap-1'>
                           {(group?.teams ?? []).map((t) => (
@@ -1640,6 +1751,22 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
       </div>
     </div>
   )
+}
+
+/** How a cell reads while a copy is staged: written cells stand out, the rest stay quiet. */
+const COPY_CELL_CLASS: Record<CopyAction, string> = {
+  create:
+    '!bg-emerald-50 ring-1 ring-inset ring-emerald-400/70 dark:!bg-emerald-500/10 dark:ring-emerald-400/40',
+  replace:
+    '!bg-amber-50 ring-1 ring-inset ring-amber-400/70 dark:!bg-amber-500/10 dark:ring-amber-400/40',
+  skip: '',
+  same: ''
+}
+const COPY_CELL_TIP: Record<CopyAction, string> = {
+  create: 'Copied: a new override for this cell',
+  replace: 'Copied: replaces the owners this cell has now',
+  skip: 'Kept: this cell already has its own owners',
+  same: 'Already the same owners'
 }
 
 /** Owner-matrix impact hint (#87): "this cell governs N live records" —

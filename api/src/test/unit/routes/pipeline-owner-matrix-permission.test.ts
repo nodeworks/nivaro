@@ -158,7 +158,8 @@ describe('core.pipelines.edit_owner_matrix is dropped this release: plain requir
       ['POST', `/pipelines/owner-groups/${G}/teams`, { team_id: 5 }],
       ['POST', `/pipelines/${T}/owner-groups/bulk-add`, { user_id: ME, group_ids: [1] }],
       ['POST', `/pipelines/${T}/owner-matrix/versions`],
-      ['GET', `/pipelines/${T}/owner-matrix/sheet`]
+      ['GET', `/pipelines/${T}/owner-matrix/sheet`],
+      ['POST', `/pipelines/${T}/owner-groups/copy-project`, { field: 'p', from: 'a', to: 'b' }]
     ] as Array<['GET' | 'POST' | 'PATCH' | 'DELETE', string, unknown?]>) {
       const r = await call(method, url, body)
       expect(r.statusCode, `${method} ${url}`).toBe(403)

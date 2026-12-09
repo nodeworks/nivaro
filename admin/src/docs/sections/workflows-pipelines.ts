@@ -572,6 +572,34 @@ POST /api/pipelines/:id/owner-matrix/sheet/preview          multipart file → {
 POST /api/pipelines/:id/owner-matrix/sheet/apply?hash=<plan_hash>   the same file
      → 409 OWNER_SHEET_STALE (matrix changed; data = fresh preview) · 422 OWNER_SHEET_PROBLEMS`
     },
+    {
+      type: 'h3',
+      id: 'pipeline-owner-matrix-copy',
+      text: 'Copy overrides from another project'
+    },
+    {
+      type: 'p',
+      text: 'A new project often needs the same owners as one you already set up. Pick the new project in the filter bar (any optional dimension works the same way), then click "Copy from another project…". Choose the project to copy from — the list shows only projects that have overrides, with how many — and what happens where the new project already has its own owners. "Stage for review" writes nothing: the copy is laid over the matrix (new cells green, replaced cells amber) with a list of every row and step it touches. "Save copy" writes it; "Discard" drops it.'
+    },
+    {
+      type: 'ul',
+      items: [
+        'Every override of the source project is copied, in every row and step: the same filters with the project swapped, the same priority, WIP limit, people and teams. Base groups and the source project are never changed.',
+        'Where the new project already overrides the very same cell (same step and filters), "Keep them" (the default) leaves that cell exactly as it is; "Replace them" gives it the copied owners and removes its own people and teams from that cell only. A cell whose owners already match is left alone either way. Overrides the new project has that the source has no cell for are never touched.',
+        'While a copy is staged the matrix is read-only; picking another project in the filter drops the stage.',
+        'Save stores an owner matrix version first (restore it to undo) and writes the whole copy in one transaction. If anyone changed the matrix since the review, Save refuses and shows the copy again against the matrix as it is now.'
+      ]
+    },
+    {
+      type: 'pre',
+      code: `POST /api/pipelines/:id/owner-groups/copy-project      (admin)
+{ "field": "project.number", "from": "P-100", "to": "P-200", "to_id_value": 812,
+  "mode": "skip" | "replace", "dry_run": true }
+→ { data: { items: [{ action: create|replace|skip|same, state, row_value, users, teams,
+              current_users, current_teams, … }], counts, people, teams, states, plan_hash, nothing_to_do } }
+dry_run: false + plan_hash → { data: { applied, version, groups_added, groups_replaced, … } }
+     → 409 OWNER_COPY_STALE (matrix changed; data = fresh plan) · 400 SAME_PROJECT / BAD_FIELD / NO_PREVIEW`
+    },
     { type: 'h3', id: 'pipeline-owner-matrix-versions', text: 'Owner matrix versions' },
     {
       type: 'p',

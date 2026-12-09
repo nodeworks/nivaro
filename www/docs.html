@@ -2887,7 +2887,7 @@ PATCH /api/items/workflows/373049?state=canceled   (same thing; the body's own $
           <!-- /SYNC:pipeline-dimensions -->
         </div>
 
-        <div class="doc-section" id="s-pipeline-owners" data-toc='[{"id":"pipeline-owner-matrix","label":"Owner Matrix UI"},{"id":"pipeline-owner-matrix-sheet","label":"Edit the matrix in Excel"},{"id":"pipeline-owner-matrix-versions","label":"Owner matrix versions"},{"id":"pipeline-owner-matrix-try","label":"Draft changes and Try a record"}]'>
+        <div class="doc-section" id="s-pipeline-owners" data-toc='[{"id":"pipeline-owner-matrix","label":"Owner Matrix UI"},{"id":"pipeline-owner-matrix-sheet","label":"Edit the matrix in Excel"},{"id":"pipeline-owner-matrix-copy","label":"Copy overrides from another project"},{"id":"pipeline-owner-matrix-versions","label":"Owner matrix versions"},{"id":"pipeline-owner-matrix-try","label":"Draft changes and Try a record"}]'>
           <!-- SYNC:pipeline-owners -->
           <h1 class="doc-h1" id="pipeline-owner-matrix">Owner Matrix UI</h1>
           <p class="doc-p">The Owner Matrix is an interactive table where you assign users to states. Rows are values of the row-axis dimension; columns are workflow states.</p>
@@ -2931,6 +2931,21 @@ PATCH /api/items/workflows/373049?state=canceled   (same thing; the body's own $
 POST /api/pipelines/:id/owner-matrix/sheet/preview          multipart file → { steps, problems, counts, draft_groups, plan_hash }
 POST /api/pipelines/:id/owner-matrix/sheet/apply?hash=&lt;plan_hash&gt;   the same file
      → 409 OWNER_SHEET_STALE (matrix changed; data = fresh preview) · 422 OWNER_SHEET_PROBLEMS</code></pre>
+          <h3 class="doc-h3" id="pipeline-owner-matrix-copy">Copy overrides from another project</h3>
+          <p class="doc-p">A new project often needs the same owners as one you already set up. Pick the new project in the filter bar (any optional dimension works the same way), then click "Copy from another project…". Choose the project to copy from — the list shows only projects that have overrides, with how many — and what happens where the new project already has its own owners. "Stage for review" writes nothing: the copy is laid over the matrix (new cells green, replaced cells amber) with a list of every row and step it touches. "Save copy" writes it; "Discard" drops it.</p>
+          <ul class="doc-ul">
+            <li>Every override of the source project is copied, in every row and step: the same filters with the project swapped, the same priority, WIP limit, people and teams. Base groups and the source project are never changed.</li>
+            <li>Where the new project already overrides the very same cell (same step and filters), "Keep them" (the default) leaves that cell exactly as it is; "Replace them" gives it the copied owners and removes its own people and teams from that cell only. A cell whose owners already match is left alone either way. Overrides the new project has that the source has no cell for are never touched.</li>
+            <li>While a copy is staged the matrix is read-only; picking another project in the filter drops the stage.</li>
+            <li>Save stores an owner matrix version first (restore it to undo) and writes the whole copy in one transaction. If anyone changed the matrix since the review, Save refuses and shows the copy again against the matrix as it is now.</li>
+          </ul>
+          <pre class="doc-pre"><code>POST /api/pipelines/:id/owner-groups/copy-project      (admin)
+{ "field": "project.number", "from": "P-100", "to": "P-200", "to_id_value": 812,
+  "mode": "skip" | "replace", "dry_run": true }
+→ { data: { items: [{ action: create|replace|skip|same, state, row_value, users, teams,
+              current_users, current_teams, … }], counts, people, teams, states, plan_hash, nothing_to_do } }
+dry_run: false + plan_hash → { data: { applied, version, groups_added, groups_replaced, … } }
+     → 409 OWNER_COPY_STALE (matrix changed; data = fresh plan) · 400 SAME_PROJECT / BAD_FIELD / NO_PREVIEW</code></pre>
           <h3 class="doc-h3" id="pipeline-owner-matrix-versions">Owner matrix versions</h3>
           <p class="doc-p">The pipeline editor's "Owner matrix versions" card keeps the matrix recoverable. Before every owner change — a cell's filters, priority or WIP limit, a member or team added or removed, a dimension edited, a bulk add or an owner cleanup — the whole matrix is captured: dimensions, owner groups, members and team links. "Config versions" covers states, transitions and bindings; this card covers who owns them.</p>
           <ul class="doc-ul">
