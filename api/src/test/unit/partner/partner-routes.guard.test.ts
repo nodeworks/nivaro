@@ -47,7 +47,10 @@ vi.mock('../../../services/partner/config.js', async (orig) => {
         }
       ],
       views: new Map()
-    })
+    }),
+    // The no-proof host gate (finding F1) reads the active host names, not partnerConfig.
+    partnerActiveHostsSync: () => new Set([dbHost.hostname]),
+    partnerActiveHosts: async () => new Set([dbHost.hostname])
   }
 })
 

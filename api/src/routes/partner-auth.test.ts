@@ -75,6 +75,13 @@ vi.mock('../db/index.js', () => {
   ;(db as unknown as Record<string, unknown>).raw = vi.fn(async () => [])
   return { db, _staticDb: db, _backgroundDb: null, resolveDb: () => db }
 })
+// The no-proof host gate (finding F1) reads the active partner host names from the database
+// config; these tests judge partner hosts through the static test seam, so none are active there.
+vi.mock('../services/partner/config.js', async (orig) => ({
+  ...(await orig<typeof import('../services/partner/config.js')>()),
+  partnerActiveHostsSync: () => new Set<string>(),
+  partnerActiveHosts: async () => new Set<string>()
+}))
 vi.mock('../services/activity.js', () => ({ logActivity: vi.fn(async () => null) }))
 vi.mock('../services/security.js', () => ({ recordLogin: vi.fn(async () => undefined) }))
 vi.mock('../services/sign-in-troubleshooter.js', () => ({

@@ -323,7 +323,7 @@ function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pendi
     // refuses it then. Cloud is covered upstream by the edge-auth gate (middleware/tenant.ts), so
     // only self-hosted needs the check; a request with no host name is plainly internal.
     if (!cfg.cloud) {
-      const plain = normalizeHost(req.hostname ?? '')
+      const { plain } = partnerHostNameOf(req, edgeHost)
       if (plain) return { entry: null, pending: { name: '', plain, digests: [], verify: true } }
     }
     return { entry: null, pending: null }

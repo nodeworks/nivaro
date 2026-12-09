@@ -293,6 +293,9 @@ vi.mock('../../services/partner/config.js', async (orig) => {
   const { getTenantId } = await import('../../db/tenant-context.js')
   return {
     ...(await orig<typeof import('../../services/partner/config.js')>()),
+    // The no-proof host gate (finding F1): no partner host is active in these apps.
+    partnerActiveHostsSync: () => new Set<string>(),
+    partnerActiveHosts: async () => new Set<string>(),
     partnerTablesPresent: vi.fn(async () => {
       seen.calls.push(['partnerTables', getTenantId() ?? null])
       return false

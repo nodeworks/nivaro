@@ -230,6 +230,13 @@ vi.mock('../../plugins/redis.js', async () => {
   }
 })
 // Background loops that would spin against the fake (stream reads, pollers, probes).
+// The no-proof host gate (finding F1) reads the active partner host names from the database
+// config; these tests judge partner hosts through the static test seam, so none are active there.
+vi.mock('../../services/partner/config.js', async (orig) => ({
+  ...(await orig<typeof import('../../services/partner/config.js')>()),
+  partnerActiveHostsSync: () => new Set<string>(),
+  partnerActiveHosts: async () => new Set<string>()
+}))
 vi.mock('../../services/event-stream.js', async (orig) => ({
   ...(await orig<typeof import('../../services/event-stream.js')>()),
   initEventStream: vi.fn(async () => {}),
