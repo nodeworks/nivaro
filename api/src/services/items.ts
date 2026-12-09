@@ -7319,7 +7319,29 @@ async function extractAliasO2MWrites(
       set
     })
   }
-  return writes.sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field))
+  writes.sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field))
+  // A set whose rows are capped against this parent (a `sum_cap` rule whose cap
+  // relation is the set's own link to the parent) goes after every other set: its
+  // cap reads a rollup another set feeds (forecasts cap = sum of the workflow's
+  // lines). A form sends sets in the order the person staged them, and someone who
+  // types the forecast before the lines must not be refused (EFP #1392).
+  if (writes.length > 1) {
+    const capped = new Set<string>()
+    try {
+      const { getAiCollectionSettings } = await import('../hooks/ai-validation.js')
+      const { isSumCapRule } = await import('../hooks/aggregate-caps.js')
+      for (const w of writes) {
+        const settings = await getAiCollectionSettings(w.collection).catch(() => null)
+        const rules = (settings?.validation_rules ?? []).filter(isSumCapRule)
+        if (rules.some((r) => r.cap.relation === w.fk)) capped.add(w.field)
+      }
+    } catch {
+      // No rule settings readable: keep the caller's order.
+    }
+    if (capped.size)
+      writes.sort((a, b) => Number(capped.has(a.field)) - Number(capped.has(b.field)))
+  }
+  return writes
 }
 
 function mergeO2MWrites(a: AliasO2MWrite[], b: AliasO2MWrite[]): AliasO2MWrite[] {
@@ -8167,6 +8189,17 @@ export async function createOne(
     // A before-hook may name the start step (`payload.$start_state`) — an
     // integration whose own payload says where the record stands.
     acceptsStartState: true,
+    // The child rows riding this create (read-only copy; HookContext.nested).
+    ...(nestedWrites.length
+      ? {
+          nested: Object.fromEntries(
+            nestedWrites.map((w) => [
+              w.field,
+              { collection: w.collection, rows: w.rows.map((r) => ({ ...r })) }
+            ])
+          )
+        }
+      : {}),
     ...(dry ? { dryRun: true } : {})
   }
   await hooks.trigger('before', ctx)

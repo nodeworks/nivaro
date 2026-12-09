@@ -12654,9 +12654,19 @@ function ItemEditFormView({
   // (fix11-ir-bom review HIGH); a form going away ends its follows.
   const quickCreateFormKey = useId()
   useEffect(() => () => endQuickCreateFollows(quickCreateFormKey), [quickCreateFormKey])
+  // Child grids read '$parent.<field>' (stats strip, sum_cap): a rollup field reads
+  // its LIVE value — the same figure the header shows — so a new record's forecast
+  // is capped by the lines staged beside it, not by the $0 nothing-saved-yet total
+  // (EFP #1392: "Forecasts cannot exceed the workflow amount" on every new workflow).
+  const parentDraftWithLive = useMemo(() => {
+    if (liveRollupValues.size === 0) return parentDraftWithAliases
+    const merged: Record<string, unknown> = { ...parentDraftWithAliases }
+    for (const [field, value] of liveRollupValues) merged[field] = value
+    return merged
+  }, [parentDraftWithAliases, liveRollupValues])
   const parentDraftCtxValue = useMemo(
     () => ({
-      draft: parentDraftWithAliases,
+      draft: parentDraftWithLive,
       collection,
       dirtyFields: userTouchedRef.current,
       fieldLabels: parentFieldLabels,
@@ -12665,7 +12675,7 @@ function ItemEditFormView({
       isNew
     }),
     [
-      parentDraftWithAliases,
+      parentDraftWithLive,
       collection,
       parentFieldLabels,
       parentFieldOptionFilters,

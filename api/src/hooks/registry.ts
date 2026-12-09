@@ -23,6 +23,11 @@ export interface HookContext {
   /** Create, before-hooks: the core reads `payload.$start_state` after the
    *  hooks, so a hook may name the step the record starts in (start-state.ts). */
   acceptsStartState?: boolean
+  /** Create, before-hooks: the child rows the create carries for each one-to-many
+   *  alias (`workflow_lines`, `forecasts`…), keyed by alias — they leave the payload
+   *  before the hooks run, so a check over the whole new record (lines vs forecast)
+   *  reads them here. A copy to READ: changing it does not change what is written. */
+  nested?: Record<string, { collection: string; rows: Array<Record<string, unknown>> }>
   /** Create, after-hooks: the create named a start step that passed the gate —
    *  pipeline-autostart starts the instance there and fills in `instanceId`. */
   startState?: StartStateRun

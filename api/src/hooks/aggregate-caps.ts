@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { insertReturningRow } from '../db/dialect/ef.js'
 import { db } from '../db/index.js'
+import { writeFormulaInputs } from '../lib/write-formula.js'
 import { emitNotification } from '../plugins/socketio.js'
 import { chainFields } from '../services/chain-columns.js'
 import { getFields } from '../services/collections.js'
@@ -219,6 +220,26 @@ export async function evaluateSumCapRule(rule: SumCapRule, ctx: HookContext): Pr
   // sent the field explicitly still wins when no formula owns it.
   const merged: Record<string, unknown> = { ...(currentRow ?? {}), ...payload }
   await applyWriteComputedFields(ctx.collection, merged, merged).catch(() => {})
+  // A new row has no stored parts: a part the caller left out is empty, not
+  // unknown. `january + … + december` over a forecast that sends only January
+  // used to read as no figure, so the cap judged 0 and never refused a new row
+  // (EFP #1392). Fill the formula's missing inputs with 0 and derive again.
+  if (!currentRow && merged[rule.sum_field] == null) {
+    let def: { computed_type?: string | null; computed_formula?: string | null } | undefined
+    try {
+      def = await db('nivaro_fields')
+        .where({ collection: ctx.collection, field: rule.sum_field })
+        .first('computed_type', 'computed_formula')
+    } catch {
+      def = undefined
+    }
+    if (def?.computed_type === 'write' && def.computed_formula) {
+      const filled: Record<string, unknown> = { ...merged }
+      for (const k of writeFormulaInputs(def.computed_formula)) if (filled[k] == null) filled[k] = 0
+      await applyWriteComputedFields(ctx.collection, filled, filled).catch(() => {})
+      merged[rule.sum_field] = filled[rule.sum_field]
+    }
+  }
   const incomingRaw = merged[rule.sum_field] ?? 0
   const incoming = Number(incomingRaw ?? 0)
 
