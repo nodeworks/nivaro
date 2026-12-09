@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-09T02:36:02.385Z",
+  "generated_at": "2026-12-09T13:02:35.945Z",
   "releases": [
+    {
+      "version": "0.3.265",
+      "tag": "v0.3.265",
+      "date": "2026-12-09T08:02:14-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "addendums",
+              "text": "summary reports completed addendums and their net",
+              "hash": "5f48eaab3"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.264",
       "tag": "v0.3.264",
-      "date": "2026-12-08T21:35:42-05:00",
+      "date": "2026-12-08T21:36:02-05:00",
       "sections": [
         {
           "label": "Added",
