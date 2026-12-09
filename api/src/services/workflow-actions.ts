@@ -21,6 +21,13 @@ import { tagRows } from './context-rows.js'
 import { selectInChunks, whereInList } from './db-batch.js'
 import { changeSignature, type PushWhen, payloadSignature, shouldPush } from './erp-push-gate.js'
 import { requesterInsertFields } from './erp-requester-columns.js'
+import {
+  groupSplitRows,
+  junctionKeys,
+  type SplitDef,
+  splitDefOf,
+  splitSuffix
+} from './erp-split.js'
 import type { RequestedVia } from './erp-submission-status.js'
 import {
   answerByFor,
@@ -170,6 +177,10 @@ export interface TransitionActionDef {
   /** When to push at all — see services/erp-push-gate.ts. Absent = every
    *  transition, which is how this behaved before the option existed. */
   push_when?: PushWhen
+  /** One push per group of a context list (services/erp-split.ts) — e.g. an inventory request
+   *  whose lines come from two warehouses is two orders. `split` is in the template scope:
+   *  {key, index, count, suffix, responses}. */
+  split?: SplitDef
   // create_record type only:
   target_collection?: string
   skip_if_exists?: { match_field: string; value_template: string }
@@ -834,7 +845,7 @@ async function assertTemplateApi(
  * (JSON-escaped markers included) is neutralized after the parse. The push and the preview both
  * render here, so the preview's payload signature matches the real push. Throws on any failure.
  */
-async function renderActionBody(
+export async function renderActionBody(
   action: TransitionActionDef,
   scope: Record<string, unknown>,
   apiId: number,
@@ -1092,6 +1103,129 @@ export function detectBodyAcceptance(
   })
 }
 
+/** One group of a push: the record + context it renders with, and (split pushes) its rows. */
+interface PushGroup {
+  record: Record<string, unknown>
+  context: Record<string, unknown>
+  split: {
+    key: string | null
+    index: number
+    count: number
+    suffix: string
+    rowIds: Array<string | number>
+  } | null
+}
+
+/**
+ * The groups an erp_submit sends (erp-split.ts): one with the record as it is when the action
+ * has no `split`, no list rows, or a group source that cannot be read; else one per group, each
+ * with a record copy whose `record_field` is the group's value, its context re-read for that
+ * copy and the list narrowed to the group's rows.
+ */
+export async function pushGroupsFor(
+  action: TransitionActionDef,
+  item: string,
+  record: Record<string, unknown>,
+  context: Record<string, unknown>,
+  userId: string | null
+): Promise<PushGroup[]> {
+  const def = splitDefOf(action)
+  const rows = def ? context[def.list] : null
+  if (!def || !Array.isArray(rows) || rows.length === 0 || !IDENTIFIER_RE.test(def.record_field))
+    return [{ record, context, split: null }]
+  const list = rows as Array<Record<string, unknown>>
+  let keyOf: (r: Record<string, unknown>) => unknown
+  if (def.field && IDENTIFIER_RE.test(def.field)) {
+    const f = def.field
+    keyOf = (r) => r[f]
+  } else if (
+    def.junction &&
+    collectionAllowed(def.junction.table) &&
+    IDENTIFIER_RE.test(def.junction.row_fk) &&
+    IDENTIFIER_RE.test(def.junction.value)
+  ) {
+    const j = def.junction
+    const ids = list.map((r) => r.id).filter((v) => v != null) as Array<string | number>
+    let links: Array<{ row: unknown; value: unknown }>
+    try {
+      links = (await selectInChunks(ids, 1000, (chunk) =>
+        whereInList(db(j.table), j.row_fk, chunk).select(
+          `${j.row_fk} as row`,
+          `${j.value} as value`
+        )
+      )) as Array<{ row: unknown; value: unknown }>
+    } catch {
+      // Unreadable: one push, as before split existed (never guess a group).
+      return [{ record, context, split: null }]
+    }
+    const keys = junctionKeys(links)
+    keyOf = (r) => keys.get(String(r.id)) ?? null
+  } else {
+    return [{ record, context, split: null }]
+  }
+  const groups = groupSplitRows(list, keyOf, record[def.record_field])
+  const defs = await contextDefsFor(action)
+  const out: PushGroup[] = []
+  for (const [index, g] of groups.entries()) {
+    const own = String(record[def.record_field] ?? '') === String(g.key ?? '')
+    const groupRecord = own ? record : { ...record, [def.record_field]: g.key }
+    const groupContext = own ? { ...context } : await buildContext(defs, item, groupRecord, userId)
+    groupContext[def.list] = g.rows
+    out.push({
+      record: groupRecord,
+      context: groupContext,
+      split: {
+        key: g.key,
+        index,
+        count: groups.length,
+        suffix: splitSuffix(index),
+        rowIds: g.rows.map((r) => r.id as string | number)
+      }
+    })
+  }
+  return out
+}
+
+/** A split group the partner already has: the newest accepted/pending send of this record to
+ *  this endpoint for the same group — its stored answer, so a re-run (after another group
+ *  failed) never orders it twice. Null when there is none or the history cannot be read. */
+async function landedSplitResponse(
+  collection: string,
+  item: string,
+  apiId: number,
+  endpointPath: string,
+  key: string | null
+): Promise<{ response: unknown } | null> {
+  try {
+    const rows = (await db('nivaro_erp_submissions')
+      .where({ collection, item: String(item), external_api: apiId })
+      .whereIn('status', ['accepted', 'pending'])
+      .orderBy('id', 'desc')
+      .limit(50)
+      .select('payload', 'response')) as Array<{ payload: string | null; response: string | null }>
+    for (const r of rows) {
+      let p: { endpoint_path?: unknown; split?: { key?: unknown } } | null = null
+      try {
+        p = r.payload ? JSON.parse(r.payload) : null
+      } catch {
+        p = null
+      }
+      if (!p?.split || p.endpoint_path !== endpointPath) continue
+      if (String(p.split.key ?? '') !== String(key ?? '')) continue
+      let response: unknown = null
+      try {
+        response = r.response ? JSON.parse(r.response) : null
+      } catch {
+        response = r.response
+      }
+      return { response }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 export async function runTransitionActions(opts: {
   transition: { id: string; label: string; actions: string | null }
   instance: { collection: string; item: string }
@@ -1277,62 +1411,411 @@ export async function runTransitionActions(opts: {
     const context = notConfiguredField(action, apiId)
       ? {}
       : await buildContext(await contextDefsFor(action), item, record, opts.userId)
-    const gate = erpActionGateDetail(action, record, context, { apiId })
-    if (gate) {
-      skippedReason = gate.reason
-      // skip_when_empty / skip_unless_any: not for this record — no obligation. A misconfigured
-      // action IS worth a recorded no (someone must fix it), and so is a guard refusal.
-      if (gate.kind === 'not_configured' || gate.kind === 'guard') {
-        await resolveObligation(await openObligation(), {
-          outcome: 'skipped',
-          reason: skippedReason
-        })
-      }
-      continue
-    }
-    // The gate refused a missing api / endpoint already; this only narrows the types — and
-    // still records why, rather than leaving silently.
-    if (!apiId || !action.endpoint_path) {
-      skippedReason = skipReason('not_configured', !apiId ? 'external_api' : 'endpoint_path')
-      continue
-    }
-
-    // The action applies to this record: from here on every way out is a
-    // recorded outcome on the partner's ledger.
-    const obligationId = await openObligation()
-
-    acting ??= { user: await actingUser(opts.userId) }
-    const scope = {
+    // A split push (erp-split.ts) sends one order per group; any other push is one group.
+    const pushGroups = await pushGroupsFor(
+      action,
+      String(item),
       record,
       context,
-      state: opts.newStateObj,
-      acting_user: acting.user,
-      responses,
-      response: responses[responses.length - 1] ?? null
-    }
+      opts.userId ?? null
+    )
+    // This action's answers so far, group by group (`split.responses` in the templates).
+    const splitResponses: unknown[] = []
+    for (const group of pushGroups) {
+      const record = group.record
+      const context = group.context
+      const splitScope = group.split
+        ? {
+            key: group.split.key,
+            index: group.split.index,
+            count: group.split.count,
+            suffix: group.split.suffix,
+            responses: splitResponses
+          }
+        : undefined
+      const groupRows = group.split ? group.split.rowIds : null
+      const lastGroup = group === pushGroups[pushGroups.length - 1]
+      const gate = erpActionGateDetail(action, record, context, { apiId })
+      if (gate) {
+        skippedReason = gate.reason
+        // skip_when_empty / skip_unless_any: not for this record — no obligation. A misconfigured
+        // action IS worth a recorded no (someone must fix it), and so is a guard refusal.
+        if (gate.kind === 'not_configured' || gate.kind === 'guard') {
+          await resolveObligation(await openObligation(), {
+            outcome: 'skipped',
+            reason: skippedReason
+          })
+        }
+        continue
+      }
+      // The gate refused a missing api / endpoint already; this only narrows the types — and
+      // still records why, rather than leaving silently.
+      if (!apiId || !action.endpoint_path) {
+        skippedReason = skipReason('not_configured', !apiId ? 'external_api' : 'endpoint_path')
+        continue
+      }
 
-    let body: Record<string, unknown>
-    try {
-      // Sent with bodySecrets: true — see renderActionBody for which placeholders stay real.
-      body = await renderActionBody(action, scope, apiId)
-    } catch (err) {
-      const submissionId = await recordSubmission(
+      // A split group the partner already has (a re-run after another group failed): never
+      // ordered twice — its earlier answer stands in for a send, writebacks included.
+      if (group.split) {
+        const landed = await landedSplitResponse(
+          collection,
+          String(item),
+          apiId,
+          action.endpoint_path,
+          group.split.key
+        )
+        if (landed) {
+          splitResponses.push(landed.response)
+          responses.push(landed.response)
+          const landedScope = {
+            record,
+            context,
+            state: opts.newStateObj,
+            acting_user: acting?.user ?? null,
+            responses,
+            response: landed.response,
+            error: null,
+            split: splitScope
+          }
+          await applyWriteback(collection, item, action.on_success?.set, landedScope, writes)
+          await applyChildWritebacks(
+            action.on_success_children,
+            item,
+            landedScope,
+            writes,
+            groupRows
+          )
+          if (lastGroup) await journalTick()
+          continue
+        }
+      }
+
+      // The action applies to this record: from here on every way out is a
+      // recorded outcome on the partner's ledger.
+      const obligationId = await openObligation()
+
+      acting ??= { user: await actingUser(opts.userId) }
+      const scope = {
+        record,
+        context,
+        state: opts.newStateObj,
+        acting_user: acting.user,
+        responses,
+        response: responses[responses.length - 1] ?? null,
+        split: splitScope
+      }
+
+      let body: Record<string, unknown>
+      try {
+        // Sent with bodySecrets: true — see renderActionBody for which placeholders stay real.
+        body = await renderActionBody(action, scope, apiId)
+      } catch (err) {
+        const submissionId = await recordSubmission(
+          collection,
+          item,
+          apiId,
+          action.endpoint_path,
+          null,
+          'failed',
+          renderErrorText(err),
+          undefined,
+          undefined,
+          undefined,
+          who
+        )
+        await resolveObligation(obligationId, {
+          outcome: 'failed',
+          reason: skipReason('template_error', err instanceof Error ? err.message : String(err)),
+          submission_id: submissionId
+        })
+        if (submissionId != null && obligationId != null) {
+          await db('nivaro_erp_submissions')
+            .where({ id: submissionId })
+            .update({ obligation_id: obligationId })
+            .catch(() => {})
+        }
+        const failScope = { ...scope, error: String(err) }
+        await applyWriteback(collection, item, action.on_failure?.set, failScope, writes)
+        await applyChildWritebacks(action.on_failure_children, item, failScope, writes, groupRows)
+        continue
+      }
+
+      // The integration's own "do not send" rules (integration_config.skip_sends — e.g. MWF
+      // markets it does not support yet), judged on the rendered body: a deliberate skip.
+      {
+        const { sendSkipReason } = await import('./send-skip-rules.js')
+        const skipSend = await sendSkipReason(apiId, body)
+        if (skipSend) {
+          skippedReason = skipSend
+          await resolveObligation(obligationId, { outcome: 'skipped', reason: skipSend })
+          continue
+        }
+      }
+
+      // Change gate: does this integration care about what just happened?
+      // Gated AFTER rendering, so a payload comparison can see what would
+      // actually be sent — a linked purchase order reaches the payload through a
+      // context query, not a record field, and is invisible before this point.
+      const signature =
+        action.push_when?.payload === true
+          ? payloadSignature(body)
+          : changeSignature(record, action.push_when?.fields)
+      if (action.push_when) {
+        let lastSignature: string | null | undefined
+        try {
+          const prior = (await db('nivaro_erp_submissions')
+            .where({ collection, item: String(item) })
+            .whereIn('status', ['accepted', 'pending'])
+            .orderBy('created_at', 'desc')
+            .first('change_signature', 'payload')) as
+            | { change_signature: string | null; payload: string | null }
+            | undefined
+          // Same endpoint only — two integrations on one record must not read as
+          // each other's history.
+          const samePath = prior?.payload
+            ? (() => {
+                try {
+                  return (
+                    (JSON.parse(prior.payload) as { endpoint_path?: string }).endpoint_path ===
+                    action.endpoint_path
+                  )
+                } catch {
+                  return false
+                }
+              })()
+            : false
+          lastSignature = samePath ? prior?.change_signature : null
+        } catch {
+          // No history readable — treat as a first push rather than skipping.
+          lastSignature = null
+        }
+        if (
+          !shouldPush({
+            pushWhen: action.push_when,
+            stateChanged: !!opts.newStateObj,
+            signature,
+            lastSignature
+          })
+        ) {
+          skippedReason = skipReason(
+            'push_when',
+            action.push_when.payload === true
+              ? 'payload unchanged since the last landed push'
+              : `no change in ${(action.push_when.fields ?? []).join(', ') || 'the watched fields'}`
+          )
+          await resolveObligation(obligationId, { outcome: 'skipped', reason: skippedReason })
+          continue
+        }
+      }
+
+      // An earlier send of this same push that never got an answer (erp-unanswered.ts): the
+      // partner may already have it, so nothing is sent until that one is settled.
+      const timeoutMs = erpActionTimeoutMs(action as { timeout_ms?: unknown })
+      // When the earlier sends cannot be read, a blocking (order-creating) push waits — it
+      // cannot know the partner does not already have it; any other push goes on (fail open).
+      const hold = await unansweredHold({
         collection,
-        item,
+        item: String(item),
         apiId,
-        action.endpoint_path,
-        null,
-        'failed',
-        renderErrorText(err),
-        undefined,
-        undefined,
-        undefined,
-        who
-      )
+        endpointPath: action.endpoint_path,
+        ignoreIds: ownSends,
+        moveLabel: opts.transition.label,
+        user: acting.user
+      })
+      if (hold && !(hold.checkFailed && action.blocking !== true)) {
+        const reason = hold.reason
+        skippedReason = reason
+        await resolveObligation(obligationId, { outcome: 'skipped', reason })
+        if (action.blocking === true) {
+          await journalTick(`blocked: ${reason}`)
+          return {
+            blockedError: `${opts.transition.label}: ${reason}`,
+            // None of these is a class the automatic engine retries on its own.
+            blockedClass: hold.checkFailed
+              ? 'check_failed'
+              : hold.send?.stale
+                ? 'unanswered'
+                : 'in_flight'
+          }
+        }
+        continue
+      }
+
+      // Outbound contracts (#352): assert the shape WE send. Missing required
+      // paths raise a deduped issue naming them — drift surfaces first — but
+      // the push still goes (warn, never block; the receiving system is the
+      // authority on what it actually rejects).
+      try {
+        const apiRow = (await db('nivaro_external_apis')
+          .where({ id: Number(apiId) })
+          .first('name', 'outbound_contract')) as
+          | { name: string; outbound_contract: string | null }
+          | undefined
+        const contract = apiRow?.outbound_contract
+          ? (JSON.parse(apiRow.outbound_contract) as { required?: string[] })
+          : null
+        if (contract?.required?.length && body && typeof body === 'object') {
+          const missing = contract.required.filter((path) => {
+            const v = String(path)
+              .split('.')
+              .reduce<unknown>(
+                (cur, seg) =>
+                  cur && typeof cur === 'object'
+                    ? (cur as Record<string, unknown>)[seg]
+                    : undefined,
+                body
+              )
+            return v === undefined || v === null || v === ''
+          })
+          if (missing.length > 0) {
+            const { trackError, stableIssueKey } = await import('./error-tracking.js')
+            void trackError({
+              source: 'server',
+              route: `outbound-contract:${apiRow?.name ?? apiId}`,
+              // the message names the record: one open issue per API + missing paths
+              fingerprint: stableIssueKey(
+                'outbound-contract',
+                apiId,
+                [...missing].sort().join(',')
+              ),
+              refreshDetails: true,
+              message: `Outbound payload to ${apiRow?.name ?? apiId} is missing required path(s): ${missing.join(', ')} (${opts.instance.collection}/${opts.instance.item})`,
+              severity: 'medium'
+            }).catch(() => {})
+          }
+        }
+      } catch {
+        /* contract check is advisory */
+      }
+
+      let status: 'pending' | 'accepted' | 'failed' = 'failed'
+      let responseBody: unknown = null
+      let error: string | null = null
+      // #628 — the raw status the response came back with, so a real HTTP
+      // failure classifies as itself (404/422/500/…) rather than as
+      // "unknown"; stays null for a thrown network failure, which has none.
+      let httpStatus: number | null = null
+      // Write-ahead: the row exists (status `sending`) before the partner can have the request.
+      const begunId = await beginSubmission({
+        collection,
+        item: String(item),
+        externalApi: apiId,
+        endpointPath: action.endpoint_path,
+        body,
+        answerBy: answerByFor(new Date(), timeoutMs),
+        who,
+        blocking: action.blocking === true,
+        split: group.split ? { key: group.split.key, suffix: group.split.suffix } : null
+      })
+      if (begunId != null) {
+        ownSends.add(begunId)
+        // Linked from the start, so a row left `sending` still names the obligation it answers.
+        if (obligationId != null)
+          await db('nivaro_erp_submissions')
+            .where({ id: begunId })
+            .update({ obligation_id: obligationId })
+            .catch(() => {})
+      }
+      try {
+        const res = await callExternalApi(apiId, {
+          method: (action.method as 'POST' | 'PUT') ?? 'POST',
+          path: action.endpoint_path,
+          body,
+          bodySecrets: true,
+          // `timeout_ms` on the action config wins; the default is generous
+          // because a partner that validates each line (Fusion IIP) answers a
+          // 30-line push in minutes, and a timeout here reads as a failed push.
+          timeoutMs,
+          _log: { triggeredBy: 'transition-action', userId: opts.userId ?? undefined }
+        })
+        responseBody = res.body
+        httpStatus = res.status
+        if (res.status >= 200 && res.status < 300) {
+          // A 2xx can still be a rejection — some ERPs answer 200 with an error
+          // status in the body. The action's `response_error` config decides;
+          // without one, 2xx keeps meaning pending as before.
+          // …else the generic check (status/api_status/result reads ERROR,
+          // FAILED, "Bad Request"…, or success/ok/status is false).
+          // The message quotes body fields and is stored (last_error, obligation reason), so it
+          // is rebuilt from the scrubbed body — fail closed to the marker text.
+          const bodyError = await scrubbedBodyMessage(
+            apiId,
+            res.body,
+            (b) =>
+              detectConfiguredBodyError(
+                action.response_error as ResponseErrorConfig | undefined,
+                b
+              ) ?? detectDefaultBodyRejection(b)
+          )
+          if (bodyError) {
+            error = bodyError
+          } else {
+            // …and a 2xx whose body says OK/SUCCESS (config or the generic
+            // heuristic) is accepted outright — an `api_status: "OK"` body used
+            // to sit at pending forever (2026-09-14).
+            status = detectBodyAcceptance(
+              action.response_success as ResponseSuccessConfig | undefined,
+              res.body
+            )
+              ? 'accepted'
+              : 'pending'
+          }
+        } else {
+          // Stored excerpt: the whole body text scrubbed first, then cut (fail closed).
+          error = `HTTP ${res.status}: ${await scrubbedExcerpt(apiId, JSON.stringify(res.body ?? null) ?? '', 500)}`
+        }
+      } catch (err) {
+        // Keep every scrap of detail — fetch failures bury the real reason
+        // (ECONNREFUSED, DNS, TLS) in `cause`.
+        error =
+          err instanceof Error
+            ? `${err.message}${err.cause ? ` (${String(err.cause)})` : ''}`
+            : 'Request failed'
+      }
+
+      responses.push(responseBody)
+      if (group.split) splitResponses.push(responseBody)
+      // Only a push that LANDED defines "what they already know" — recording a
+      // signature for a failure would suppress the retry that fixes it.
+      const landedSignature = status === 'failed' ? null : signature
+      let submissionId: number | null
+      if (begunId != null) {
+        // The answer goes onto the row written before the call; a row that cannot be finished
+        // stays `sending` (an unknown outcome), but the obligation still learns what happened.
+        await finishSubmission(begunId, {
+          collection,
+          item: String(item),
+          externalApi: apiId,
+          status,
+          error,
+          responseBody,
+          signature: landedSignature,
+          httpStatus
+        })
+        submissionId = begunId
+      } else {
+        submissionId = await recordSubmission(
+          collection,
+          item,
+          apiId,
+          action.endpoint_path,
+          body,
+          status,
+          error,
+          responseBody,
+          landedSignature,
+          httpStatus,
+          who
+        )
+      }
       await resolveObligation(obligationId, {
-        outcome: 'failed',
-        reason: skipReason('template_error', err instanceof Error ? err.message : String(err)),
-        submission_id: submissionId
+        // A 2xx with no acknowledgement is not `sent` — it is `pending` until
+        // the partner says so or the sweep calls it overdue.
+        outcome: status === 'accepted' ? 'sent' : status === 'pending' ? 'pending' : 'failed',
+        reason: status === 'failed' ? (error?.slice(0, 500) ?? 'submission failed') : null,
+        submission_id: submissionId,
+        signature: status === 'failed' ? null : signature
       })
       if (submissionId != null && obligationId != null) {
         await db('nivaro_erp_submissions')
@@ -1340,316 +1823,37 @@ export async function runTransitionActions(opts: {
           .update({ obligation_id: obligationId })
           .catch(() => {})
       }
-      const failScope = { ...scope, error: String(err) }
-      await applyWriteback(collection, item, action.on_failure?.set, failScope, writes)
-      await applyChildWritebacks(action.on_failure_children, item, failScope, writes)
-      continue
-    }
 
-    // The integration's own "do not send" rules (integration_config.skip_sends — e.g. MWF
-    // markets it does not support yet), judged on the rendered body: a deliberate skip.
-    {
-      const { sendSkipReason } = await import('./send-skip-rules.js')
-      const skipSend = await sendSkipReason(apiId, body)
-      if (skipSend) {
-        skippedReason = skipSend
-        await resolveObligation(obligationId, { outcome: 'skipped', reason: skipSend })
-        continue
-      }
-    }
-
-    // Change gate: does this integration care about what just happened?
-    // Gated AFTER rendering, so a payload comparison can see what would
-    // actually be sent — a linked purchase order reaches the payload through a
-    // context query, not a record field, and is invisible before this point.
-    const signature =
-      action.push_when?.payload === true
-        ? payloadSignature(body)
-        : changeSignature(record, action.push_when?.fields)
-    if (action.push_when) {
-      let lastSignature: string | null | undefined
-      try {
-        const prior = (await db('nivaro_erp_submissions')
-          .where({ collection, item: String(item) })
-          .whereIn('status', ['accepted', 'pending'])
-          .orderBy('created_at', 'desc')
-          .first('change_signature', 'payload')) as
-          | { change_signature: string | null; payload: string | null }
-          | undefined
-        // Same endpoint only — two integrations on one record must not read as
-        // each other's history.
-        const samePath = prior?.payload
-          ? (() => {
-              try {
-                return (
-                  (JSON.parse(prior.payload) as { endpoint_path?: string }).endpoint_path ===
-                  action.endpoint_path
-                )
-              } catch {
-                return false
-              }
-            })()
-          : false
-        lastSignature = samePath ? prior?.change_signature : null
-      } catch {
-        // No history readable — treat as a first push rather than skipping.
-        lastSignature = null
-      }
-      if (
-        !shouldPush({
-          pushWhen: action.push_when,
-          stateChanged: !!opts.newStateObj,
-          signature,
-          lastSignature
-        })
-      ) {
-        skippedReason = skipReason(
-          'push_when',
-          action.push_when.payload === true
-            ? 'payload unchanged since the last landed push'
-            : `no change in ${(action.push_when.fields ?? []).join(', ') || 'the watched fields'}`
-        )
-        await resolveObligation(obligationId, { outcome: 'skipped', reason: skippedReason })
-        continue
-      }
-    }
-
-    // An earlier send of this same push that never got an answer (erp-unanswered.ts): the
-    // partner may already have it, so nothing is sent until that one is settled.
-    const timeoutMs = erpActionTimeoutMs(action as { timeout_ms?: unknown })
-    // When the earlier sends cannot be read, a blocking (order-creating) push waits — it
-    // cannot know the partner does not already have it; any other push goes on (fail open).
-    const hold = await unansweredHold({
-      collection,
-      item: String(item),
-      apiId,
-      endpointPath: action.endpoint_path,
-      ignoreIds: ownSends,
-      moveLabel: opts.transition.label,
-      user: acting.user
-    })
-    if (hold && !(hold.checkFailed && action.blocking !== true)) {
-      const reason = hold.reason
-      skippedReason = reason
-      await resolveObligation(obligationId, { outcome: 'skipped', reason })
-      if (action.blocking === true) {
-        await journalTick(`blocked: ${reason}`)
-        return {
-          blockedError: `${opts.transition.label}: ${reason}`,
-          // None of these is a class the automatic engine retries on its own.
-          blockedClass: hold.checkFailed
-            ? 'check_failed'
-            : hold.send?.stale
-              ? 'unanswered'
-              : 'in_flight'
-        }
-      }
-      continue
-    }
-
-    // Outbound contracts (#352): assert the shape WE send. Missing required
-    // paths raise a deduped issue naming them — drift surfaces first — but
-    // the push still goes (warn, never block; the receiving system is the
-    // authority on what it actually rejects).
-    try {
-      const apiRow = (await db('nivaro_external_apis')
-        .where({ id: Number(apiId) })
-        .first('name', 'outbound_contract')) as
-        | { name: string; outbound_contract: string | null }
-        | undefined
-      const contract = apiRow?.outbound_contract
-        ? (JSON.parse(apiRow.outbound_contract) as { required?: string[] })
-        : null
-      if (contract?.required?.length && body && typeof body === 'object') {
-        const missing = contract.required.filter((path) => {
-          const v = String(path)
-            .split('.')
-            .reduce<unknown>(
-              (cur, seg) =>
-                cur && typeof cur === 'object' ? (cur as Record<string, unknown>)[seg] : undefined,
-              body
+      const postScope = { ...scope, response: responseBody, responses, error }
+      if (status === 'failed') {
+        await applyWriteback(collection, item, action.on_failure?.set, postScope, writes)
+        await applyChildWritebacks(action.on_failure_children, item, postScope, writes, groupRows)
+        if (action.blocking === true) {
+          // Abort the transition: the caller keeps the record in its current
+          // state and surfaces the error. on_failure writebacks (a status column
+          // = 'error') already landed, which is what the form banner keys off.
+          await journalTick(`blocked: ${error ?? 'unknown error'}`)
+          let blockedClass: string | null = null
+          try {
+            blockedClass = (await import('./integration-remediation.js')).classifyError(
+              httpStatus,
+              responseBody,
+              error
             )
-          return v === undefined || v === null || v === ''
-        })
-        if (missing.length > 0) {
-          const { trackError, stableIssueKey } = await import('./error-tracking.js')
-          void trackError({
-            source: 'server',
-            route: `outbound-contract:${apiRow?.name ?? apiId}`,
-            // the message names the record: one open issue per API + missing paths
-            fingerprint: stableIssueKey('outbound-contract', apiId, [...missing].sort().join(',')),
-            refreshDetails: true,
-            message: `Outbound payload to ${apiRow?.name ?? apiId} is missing required path(s): ${missing.join(', ')} (${opts.instance.collection}/${opts.instance.item})`,
-            severity: 'medium'
-          }).catch(() => {})
-        }
-      }
-    } catch {
-      /* contract check is advisory */
-    }
-
-    let status: 'pending' | 'accepted' | 'failed' = 'failed'
-    let responseBody: unknown = null
-    let error: string | null = null
-    // #628 — the raw status the response came back with, so a real HTTP
-    // failure classifies as itself (404/422/500/…) rather than as
-    // "unknown"; stays null for a thrown network failure, which has none.
-    let httpStatus: number | null = null
-    // Write-ahead: the row exists (status `sending`) before the partner can have the request.
-    const begunId = await beginSubmission({
-      collection,
-      item: String(item),
-      externalApi: apiId,
-      endpointPath: action.endpoint_path,
-      body,
-      answerBy: answerByFor(new Date(), timeoutMs),
-      who,
-      blocking: action.blocking === true
-    })
-    if (begunId != null) {
-      ownSends.add(begunId)
-      // Linked from the start, so a row left `sending` still names the obligation it answers.
-      if (obligationId != null)
-        await db('nivaro_erp_submissions')
-          .where({ id: begunId })
-          .update({ obligation_id: obligationId })
-          .catch(() => {})
-    }
-    try {
-      const res = await callExternalApi(apiId, {
-        method: (action.method as 'POST' | 'PUT') ?? 'POST',
-        path: action.endpoint_path,
-        body,
-        bodySecrets: true,
-        // `timeout_ms` on the action config wins; the default is generous
-        // because a partner that validates each line (Fusion IIP) answers a
-        // 30-line push in minutes, and a timeout here reads as a failed push.
-        timeoutMs,
-        _log: { triggeredBy: 'transition-action', userId: opts.userId ?? undefined }
-      })
-      responseBody = res.body
-      httpStatus = res.status
-      if (res.status >= 200 && res.status < 300) {
-        // A 2xx can still be a rejection — some ERPs answer 200 with an error
-        // status in the body. The action's `response_error` config decides;
-        // without one, 2xx keeps meaning pending as before.
-        // …else the generic check (status/api_status/result reads ERROR,
-        // FAILED, "Bad Request"…, or success/ok/status is false).
-        // The message quotes body fields and is stored (last_error, obligation reason), so it
-        // is rebuilt from the scrubbed body — fail closed to the marker text.
-        const bodyError = await scrubbedBodyMessage(
-          apiId,
-          res.body,
-          (b) =>
-            detectConfiguredBodyError(
-              action.response_error as ResponseErrorConfig | undefined,
-              b
-            ) ?? detectDefaultBodyRejection(b)
-        )
-        if (bodyError) {
-          error = bodyError
-        } else {
-          // …and a 2xx whose body says OK/SUCCESS (config or the generic
-          // heuristic) is accepted outright — an `api_status: "OK"` body used
-          // to sit at pending forever (2026-09-14).
-          status = detectBodyAcceptance(
-            action.response_success as ResponseSuccessConfig | undefined,
-            res.body
-          )
-            ? 'accepted'
-            : 'pending'
+          } catch {
+            blockedClass = null
+          }
+          return {
+            blockedError: `${opts.transition.label}: submission failed — ${error ?? 'unknown error'}`,
+            blockedClass
+          }
         }
       } else {
-        // Stored excerpt: the whole body text scrubbed first, then cut (fail closed).
-        error = `HTTP ${res.status}: ${await scrubbedExcerpt(apiId, JSON.stringify(res.body ?? null) ?? '', 500)}`
+        await applyWriteback(collection, item, action.on_success?.set, postScope, writes)
+        await applyChildWritebacks(action.on_success_children, item, postScope, writes, groupRows)
       }
-    } catch (err) {
-      // Keep every scrap of detail — fetch failures bury the real reason
-      // (ECONNREFUSED, DNS, TLS) in `cause`.
-      error =
-        err instanceof Error
-          ? `${err.message}${err.cause ? ` (${String(err.cause)})` : ''}`
-          : 'Request failed'
+      if (lastGroup) await journalTick()
     }
-
-    responses.push(responseBody)
-    // Only a push that LANDED defines "what they already know" — recording a
-    // signature for a failure would suppress the retry that fixes it.
-    const landedSignature = status === 'failed' ? null : signature
-    let submissionId: number | null
-    if (begunId != null) {
-      // The answer goes onto the row written before the call; a row that cannot be finished
-      // stays `sending` (an unknown outcome), but the obligation still learns what happened.
-      await finishSubmission(begunId, {
-        collection,
-        item: String(item),
-        externalApi: apiId,
-        status,
-        error,
-        responseBody,
-        signature: landedSignature,
-        httpStatus
-      })
-      submissionId = begunId
-    } else {
-      submissionId = await recordSubmission(
-        collection,
-        item,
-        apiId,
-        action.endpoint_path,
-        body,
-        status,
-        error,
-        responseBody,
-        landedSignature,
-        httpStatus,
-        who
-      )
-    }
-    await resolveObligation(obligationId, {
-      // A 2xx with no acknowledgement is not `sent` — it is `pending` until
-      // the partner says so or the sweep calls it overdue.
-      outcome: status === 'accepted' ? 'sent' : status === 'pending' ? 'pending' : 'failed',
-      reason: status === 'failed' ? (error?.slice(0, 500) ?? 'submission failed') : null,
-      submission_id: submissionId,
-      signature: status === 'failed' ? null : signature
-    })
-    if (submissionId != null && obligationId != null) {
-      await db('nivaro_erp_submissions')
-        .where({ id: submissionId })
-        .update({ obligation_id: obligationId })
-        .catch(() => {})
-    }
-
-    const postScope = { ...scope, response: responseBody, responses, error }
-    if (status === 'failed') {
-      await applyWriteback(collection, item, action.on_failure?.set, postScope, writes)
-      await applyChildWritebacks(action.on_failure_children, item, postScope, writes)
-      if (action.blocking === true) {
-        // Abort the transition: the caller keeps the record in its current
-        // state and surfaces the error. on_failure writebacks (a status column
-        // = 'error') already landed, which is what the form banner keys off.
-        await journalTick(`blocked: ${error ?? 'unknown error'}`)
-        let blockedClass: string | null = null
-        try {
-          blockedClass = (await import('./integration-remediation.js')).classifyError(
-            httpStatus,
-            responseBody,
-            error
-          )
-        } catch {
-          blockedClass = null
-        }
-        return {
-          blockedError: `${opts.transition.label}: submission failed — ${error ?? 'unknown error'}`,
-          blockedClass
-        }
-      }
-    } else {
-      await applyWriteback(collection, item, action.on_success?.set, postScope, writes)
-      await applyChildWritebacks(action.on_success_children, item, postScope, writes)
-    }
-    await journalTick()
   }
   if (journalId != null) {
     await db('nivaro_action_journal')
@@ -1674,7 +1878,9 @@ async function applyChildWritebacks(
   entries: ChildWriteback[] | undefined,
   itemId: string,
   scope: Record<string, unknown>,
-  w: ActionWriteCtx
+  w: ActionWriteCtx,
+  /** A split push: only this group's rows (null = every row the entry matches). */
+  onlyIds: Array<string | number> | null = null
 ): Promise<void> {
   for (const e of entries ?? []) {
     if (
@@ -1690,7 +1896,9 @@ async function applyChildWritebacks(
       // to clear (a stale error once a later submit landed).
       if (rendered === '' && e.clear_when_empty !== true) continue
       const value: string | null = rendered === '' ? null : rendered
+      if (onlyIds && onlyIds.length === 0) continue
       let q = db(e.collection).where({ [e.fk_field]: itemId })
+      if (onlyIds) q = whereInList(q, 'id', onlyIds)
       if (e.only_empty !== false) q = q.whereNull(e.field)
       const jf = e.junction_filter
       if (
@@ -2183,12 +2391,15 @@ export async function beginSubmission(opts: {
   who?: SubmissionRequester
   /** A blocking (order-creating) push: the stale-send alert ranks it highest. */
   blocking?: boolean
+  /** A split push's group (erp-split.ts): a re-run skips a group the partner already has. */
+  split?: { key: string | null; suffix: string } | null
 }): Promise<number | null> {
   try {
     const now = new Date()
     const { payload } = await storedRequest(opts.externalApi, opts.endpointPath, opts.body, {
       answer_by: opts.answerBy.toISOString(),
-      ...(opts.blocking ? { blocking: true } : {})
+      ...(opts.blocking ? { blocking: true } : {}),
+      ...(opts.split ? { split: opts.split } : {})
     })
     const requesterFields = await requesterInsertFields(
       'nivaro_erp_submissions',
