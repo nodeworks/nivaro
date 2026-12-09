@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-09T00:14:51.171Z",
+  "generated_at": "2026-12-09T02:36:02.385Z",
   "releases": [
+    {
+      "version": "0.3.264",
+      "tag": "v0.3.264",
+      "date": "2026-12-08T21:35:42-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "extensions",
+              "text": "ctx.auth.onSignIn — tell extensions when someone signs in",
+              "hash": "45649bdc9"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.263",
       "tag": "v0.3.263",
-      "date": "2026-12-08T19:14:31-05:00",
+      "date": "2026-12-08T19:14:51-05:00",
       "sections": [
         {
           "label": "Added",
