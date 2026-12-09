@@ -20,6 +20,8 @@ import { stableIssueKey, trackError } from './error-tracking.js'
  *
  * Reported while still stuck where it can be (helper threads, connections); the main loop can
  * only be measured once it runs again. At most one report per kind per minute per process.
+ * A quiet main-loop / helper-thread stall under 10 s (no request in flight, no background work,
+ * pool not queued) opens no issue — nobody waited — and is only logged (EFP prod issue 1224).
  * Off with STALL_WATCHDOG=off.
  *
  * Each report also names the background work running on the process (scheduled jobs, import
@@ -49,6 +51,8 @@ export interface StallReport {
 
 const TICK_MS = 1000
 const REPORT_GAP_MS = 60_000
+/** A quiet stall at or past this long still opens an issue. */
+const QUIET_MAX_MS = 10_000
 
 function thresholdMs(): number {
   const v = Number(process.env.STALL_WATCHDOG_MS)
@@ -93,6 +97,8 @@ export interface WatchdogDeps {
   /** GC pauses that started inside [from, to] (epoch ms). */
   gc?: (from: number, to: number) => StallReport['gc']
   heapMb?: () => number
+  /** A stall nobody waited on: logged only, no issue (default: one structured warn line). */
+  quiet?: (r: StallReport) => void
 }
 
 async function defaultDeps(): Promise<WatchdogDeps> {
@@ -105,6 +111,10 @@ async function defaultDeps(): Promise<WatchdogDeps> {
     jobs: () => ({ list: listBackgroundWork(20), total: backgroundWorkCount() }),
     gc: (from, to) => gcLog(from, to),
     heapMb: () => Math.round(process.memoryUsage().heapUsed / 1_048_576),
+    quiet: (r) => {
+      // biome-ignore lint/suspicious/noConsole: structured line for the host log collector
+      console.warn(JSON.stringify({ nvr: 'process-stall-quiet', ...r }))
+    },
     now: () => Date.now(),
     probe: () => stat(dir),
     inflight: () =>
@@ -148,14 +158,29 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
   const emit = (kind: StallKind, ms: number) => {
     const now = deps.now()
     if (now - (lastReport.get(kind) ?? -Infinity) < REPORT_GAP_MS) return
-    lastReport.set(kind, now)
     const jobs = safe(() => deps.jobs?.(), undefined)
+    const inflight = deps.inflight()
+    const pool = deps.pool()
+    const quiet =
+      kind !== 'connections' &&
+      ms < QUIET_MAX_MS &&
+      inflight.length === 0 &&
+      (jobs?.total ?? 0) === 0 &&
+      (jobs?.list.length ?? 0) === 0 &&
+      (pool?.pending ?? 0) === 0
+    // A skipped quiet stall does not use up the minute: a real one right after still reports.
+    if (quiet) {
+      const q = { kind, ms, host, inflight, pool }
+      safe(() => (deps.quiet ? deps.quiet(q) : undefined), undefined)
+      return
+    }
+    lastReport.set(kind, now)
     deps.report({
       kind,
       ms,
       host,
-      inflight: deps.inflight(),
-      pool: deps.pool(),
+      inflight,
+      pool,
       ...(jobs ? { jobs: jobs.list, jobs_total: jobs.total } : {}),
       ...(kind === 'main-loop' && deps.gc
         ? { gc: safe(() => deps.gc?.(now - ms - TICK_MS, now) ?? null, null) }

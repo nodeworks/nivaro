@@ -7,11 +7,12 @@ import {
   stallMessage
 } from '../../../services/stall-watchdog.js'
 
-function harness(opts: { pool?: StallReport['pool'] } = {}) {
+function harness(opts: { pool?: StallReport['pool']; quiet?: boolean } = {}) {
   let t = 0
   let probeResolve: (() => void) | null = null
   const reports: StallReport[] = []
-  const state = { pool: opts.pool ?? null }
+  const state = { pool: opts.pool ?? null, quiet: opts.quiet ?? false }
+  const quietLog: StallReport[] = []
   const dog = createWatchdog(
     {
       now: () => t,
@@ -19,9 +20,19 @@ function harness(opts: { pool?: StallReport['pool'] } = {}) {
         new Promise<void>((r) => {
           probeResolve = r
         }),
-      inflight: () => [
-        { route: '/api/items/:collection', method: 'GET', age_ms: 9000, caller: 'u1', phase: 'sql' }
-      ],
+      inflight: () =>
+        state.quiet
+          ? []
+          : [
+              {
+                route: '/api/items/:collection',
+                method: 'GET',
+                age_ms: 9000,
+                caller: 'u1',
+                phase: 'sql'
+              }
+            ],
+      quiet: (r) => quietLog.push(r),
       pool: () => state.pool,
       report: (r) => reports.push(r)
     },
@@ -29,6 +40,7 @@ function harness(opts: { pool?: StallReport['pool'] } = {}) {
   )
   return {
     reports,
+    quietLog,
     state,
     advance: async (ms: number) => {
       t += ms
@@ -65,6 +77,48 @@ describe('stall watchdog', () => {
     await h.advance(1000)
     expect(h.reports.filter((r) => r.kind === 'helper-threads')).toHaveLength(1)
     expect(h.reports[0].ms).toBeGreaterThanOrEqual(2000)
+  })
+
+  it('a quiet helper-thread stall opens no issue, only a log line', async () => {
+    const h = harness({ quiet: true })
+    for (let i = 0; i < 4; i++) await h.advance(1000)
+    expect(h.reports).toHaveLength(0)
+    expect(h.quietLog.filter((r) => r.kind === 'helper-threads')).toHaveLength(1)
+  })
+
+  it('the same helper-thread stall with a request in flight reports', async () => {
+    const h = harness()
+    for (let i = 0; i < 4; i++) await h.advance(1000)
+    expect(h.reports.filter((r) => r.kind === 'helper-threads')).toHaveLength(1)
+  })
+
+  it('a quiet stall of 10 s or more still reports', async () => {
+    const h = harness({ quiet: true })
+    await h.advance(1000)
+    await h.finishProbe()
+    await h.advance(11_000)
+    expect(h.reports.filter((r) => r.kind === 'main-loop')).toHaveLength(1)
+  })
+
+  it('a quiet stall does not use up the minute for a busy one', async () => {
+    const h = harness({ quiet: true })
+    await h.advance(1000)
+    await h.finishProbe()
+    await h.advance(4000) // quiet main-loop stall 3 s
+    await h.finishProbe()
+    expect(h.reports).toHaveLength(0)
+    h.state.quiet = false
+    await h.advance(4000)
+    expect(h.reports.filter((r) => r.kind === 'main-loop')).toHaveLength(1)
+  })
+
+  it('a quiet connections stall still reports', async () => {
+    const h = harness({ quiet: true, pool: { used: 60, pending: 2, max: 60 } })
+    for (let i = 0; i < 4; i++) {
+      await h.advance(1000)
+      await h.finishProbe()
+    }
+    expect(h.reports.filter((r) => r.kind === 'connections')).toHaveLength(1)
   })
 
   it('a quick helper-thread answer is never a stall', async () => {
