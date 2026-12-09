@@ -112,6 +112,34 @@ describe('stall watchdog', () => {
     expect(h.reports.filter((r) => r.kind === 'main-loop')).toHaveLength(1)
   })
 
+  it('a helper stall quiet at 2 s reports once it reaches 10 s', async () => {
+    const h = harness({ quiet: true })
+    for (let i = 0; i < 4; i++) await h.advance(1000)
+    expect(h.reports).toHaveLength(0)
+    expect(h.quietLog.filter((r) => r.kind === 'helper-threads')).toHaveLength(1)
+    for (let i = 0; i < 8; i++) await h.advance(1000)
+    expect(h.reports.filter((r) => r.kind === 'helper-threads')).toHaveLength(1)
+    expect(h.quietLog.filter((r) => r.kind === 'helper-threads')).toHaveLength(1)
+  })
+
+  it('a helper stall quiet at 2 s reports when a request appears in flight', async () => {
+    const h = harness({ quiet: true })
+    for (let i = 0; i < 3; i++) await h.advance(1000)
+    expect(h.reports).toHaveLength(0)
+    h.state.quiet = false
+    await h.advance(1000)
+    expect(h.reports.filter((r) => r.kind === 'helper-threads')).toHaveLength(1)
+  })
+
+  it('a main-loop stall with something in flight on the tick before is not quiet', async () => {
+    const h = harness()
+    await h.advance(1000)
+    await h.finishProbe()
+    h.state.quiet = true // the queued requests are not listed yet when the loop wakes
+    await h.advance(4000)
+    expect(h.reports.filter((r) => r.kind === 'main-loop')).toHaveLength(1)
+  })
+
   it('a quiet connections stall still reports', async () => {
     const h = harness({ quiet: true, pool: { used: 60, pending: 2, max: 60 } })
     for (let i = 0; i < 4; i++) {

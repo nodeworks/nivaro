@@ -151,28 +151,38 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
   let lastTick = deps.now()
   let probeStarted: number | null = null
   let probeReported = false
+  let probeQuietLogged = false
   let poolStuckSince: number | null = null
   let poolReported = false
   const lastReport = new Map<StallKind, number>()
 
-  const emit = (kind: StallKind, ms: number) => {
-    const now = deps.now()
-    if (now - (lastReport.get(kind) ?? -Infinity) < REPORT_GAP_MS) return
+  // Was anything in flight, running in the background or queued for a connection? Read each
+  // tick as well, so a main-loop stall (seen only after the loop runs again, before queued
+  // connections are accepted) is judged on the tick BEFORE it too.
+  const snapshot = () => {
     const jobs = safe(() => deps.jobs?.(), undefined)
-    const inflight = deps.inflight()
-    const pool = deps.pool()
+    const inflight = safe(() => deps.inflight(), [])
+    const pool = safe(() => deps.pool(), null)
+    const busy =
+      inflight.length > 0 ||
+      (jobs?.total ?? 0) > 0 ||
+      (jobs?.list.length ?? 0) > 0 ||
+      (pool?.pending ?? 0) > 0
+    return { jobs, inflight, pool, busy }
+  }
+  let prevBusy = false
+
+  /** Returns true when a report went out (false: gap not over, or a quiet stall only logged). */
+  const emit = (kind: StallKind, ms: number, logQuiet = true): boolean => {
+    const now = deps.now()
+    if (now - (lastReport.get(kind) ?? -Infinity) < REPORT_GAP_MS) return false
+    const { jobs, inflight, pool, busy } = snapshot()
     const quiet =
-      kind !== 'connections' &&
-      ms < QUIET_MAX_MS &&
-      inflight.length === 0 &&
-      (jobs?.total ?? 0) === 0 &&
-      (jobs?.list.length ?? 0) === 0 &&
-      (pool?.pending ?? 0) === 0
+      kind !== 'connections' && ms < QUIET_MAX_MS && !busy && !(kind === 'main-loop' && prevBusy)
     // A skipped quiet stall does not use up the minute: a real one right after still reports.
     if (quiet) {
-      const q = { kind, ms, host, inflight, pool }
-      safe(() => (deps.quiet ? deps.quiet(q) : undefined), undefined)
-      return
+      if (logQuiet) safe(() => deps.quiet?.({ kind, ms, host, inflight, pool }), undefined)
+      return false
     }
     lastReport.set(kind, now)
     deps.report({
@@ -187,6 +197,7 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
         : {}),
       ...(deps.heapMb ? { heap_mb: safe(() => deps.heapMb?.(), undefined) } : {})
     })
+    return true
   }
 
   return {
@@ -202,6 +213,7 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
       if (probeStarted === null) {
         probeStarted = now
         probeReported = false
+        probeQuietLogged = false
         const began = now
         deps
           .probe()
@@ -211,8 +223,10 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
             probeStarted = null
           })
       } else if (!probeReported && now - probeStarted >= limit) {
-        probeReported = true
-        emit('helper-threads', now - probeStarted)
+        // A stall that starts quiet is re-judged every tick (logged once per stuck check):
+        // it reports once it reaches 10 s or someone starts waiting.
+        probeReported = emit('helper-threads', now - probeStarted, !probeQuietLogged)
+        probeQuietLogged = true
       }
 
       // Connections: every one in use with requests queued, continuously.
@@ -227,6 +241,7 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
         poolStuckSince = null
         poolReported = false
       }
+      prevBusy = snapshot().busy
     }
   }
 }
