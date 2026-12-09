@@ -113,6 +113,38 @@ export function forgetPartnerConfig(): void {
 
 onPermissionCacheReset(() => forgetPartnerConfig())
 
+/** The active partner hostnames of a configured partner workspace, lower-cased and trimmed. */
+function activeHostnamesOf(cfg: PartnerConfig): Set<string> {
+  const out = new Set<string>()
+  for (const h of cfg.hosts)
+    if (h.status === 'active' && h.workspaceId && cfg.workspaces.has(h.workspaceId.toLowerCase()))
+      out.add(h.hostname)
+  return out
+}
+
+/**
+ * A synchronous peek at the ALREADY-cached partner config (never a database read): the active
+ * partner hostnames of a configured partner workspace, or null when nothing has been cached on
+ * this process yet.
+ *
+ * The host gate's no-proof refusal (services/partner-hosts.ts, finding F1) reads this to tell a
+ * configured partner host from an internal one without paying a per-request config read. The
+ * cache survives a transient database blip — a failed read never clears it, and any change to a
+ * partner host forgets it — so once warm this peek stays authoritative. Null means "not warmed on
+ * this process yet"; the gate then reads once with partnerActiveHosts() rather than guessing.
+ */
+export function partnerActiveHostsSync(): Set<string> | null {
+  const hit = cache.value
+  return hit ? activeHostnamesOf(hit.value) : null
+}
+
+/** The active partner hostnames, reading (and caching) the config when needed. Throws on a failed
+ *  read — the caller (the no-proof host gate) must FAIL CLOSED, never serve the internal app to a
+ *  host it could not judge. */
+export async function partnerActiveHosts(): Promise<Set<string>> {
+  return activeHostnamesOf(await partnerConfig())
+}
+
 /** The field view of `collection` in `workspaceId`; null when there is none. Throws on a failed read. */
 export async function partnerViewFor(
   workspaceId: string,

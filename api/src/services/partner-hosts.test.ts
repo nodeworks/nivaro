@@ -9,12 +9,25 @@ const pc = vi.hoisted(() => ({
   hosts: [] as Array<Record<string, unknown>>,
   workspaces: new Set<string>(),
   throws: false,
+  coldPeek: false,
   calls: 0,
   order: [] as string[],
   updates: [] as Array<{ id: unknown; patch: Record<string, unknown> }>,
   forgets: 0
 }))
-vi.mock('./partner/config.js', () => ({
+vi.mock('./partner/config.js', () => {
+  const activeHostnames = () => {
+    const out = new Set<string>()
+    for (const h of pc.hosts)
+      if (
+        h.status === 'active' &&
+        h.workspaceId &&
+        pc.workspaces.has(String(h.workspaceId).toLowerCase())
+      )
+        out.add(String(h.hostname).toLowerCase().trim())
+    return out
+  }
+  return {
   partnerConfig: async () => {
     pc.calls++
     pc.order.push('config')
@@ -25,10 +38,22 @@ vi.mock('./partner/config.js', () => ({
       views: new Map()
     }
   },
+  // Sync peek: null = cache not warmed yet (the no-proof gate then reads once via
+  // partnerActiveHosts); otherwise the active partner hostnames. Never touches pc.calls.
+  partnerActiveHostsSync: () => (pc.coldPeek ? null : activeHostnames()),
+  // Async read: counts as a config read (pc.calls) and throws when the database is unavailable,
+  // so the gate must fail closed.
+  partnerActiveHosts: async () => {
+    pc.calls++
+    pc.order.push('config')
+    if (pc.throws) throw new Error('database unavailable')
+    return activeHostnames()
+  },
   forgetPartnerConfig: () => {
     pc.forgets++
   }
-}))
+  }
+})
 vi.mock('../db/index.js', () => ({
   db: (table: string) => ({
     where: (cond: { id: unknown }) => ({
@@ -740,6 +765,7 @@ describe('partner hosts from the database (early + late gate)', () => {
     pc.hosts = [row()]
     pc.workspaces = new Set([WS])
     pc.throws = false
+    pc.coldPeek = false
     pc.calls = 0
     pc.order = []
     pc.updates = []
@@ -1190,6 +1216,102 @@ describe('partner hosts from the database (early + late gate)', () => {
       url: '/api/items/x',
       headers: { host: 'intranet.test', [PARTNER_EDGE_HOST_HEADER]: 'suppliers.example.test' }
     })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
+    expect(pc.calls).toBe(0)
+    await f.close()
+  })
+
+  it('self-hosted: no proof on an ACTIVE partner host is refused (404), never the internal app (F1)', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    // No proof header at all, Host = the configured active partner host. This used to serve the
+    // internal app; now every path 404s — the vendor origin must never expose internal routes.
+    for (const url of ['/api/items/x', '/api/auth/me', '/api/partner/records/q', '/']) {
+      const res = await f.inject({ url, headers: { host: 'suppliers.example.test' } })
+      expect(res.statusCode, url).toBe(404)
+      expect(res.json(), url).toEqual({ error: 'Not found' })
+    }
+    // The synchronous cache peek decides it — no per-request config read.
+    expect(pc.calls).toBe(0)
+    // Case, port and a trailing dot are ignored like everywhere else.
+    expect(
+      (await f.inject({ url: '/api/items/x', headers: { host: 'Suppliers.Example.Test.:443' } }))
+        .statusCode
+    ).toBe(404)
+    await f.close()
+  })
+
+  it('self-hosted: no proof on a NON-partner host stays internal (unchanged)', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    const res = await f.inject({ url: '/api/items/x', headers: { host: 'intranet.test' } })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
+    expect(pc.calls).toBe(0)
+    await f.close()
+  })
+
+  it('self-hosted: no proof on a pending/disabled host, or one of no workspace, stays internal', async () => {
+    resetPartnerHostsForTest({})
+    const f = await dbApp()
+    for (const arrange of [
+      () => (pc.hosts = [row({ status: 'pending' })]),
+      () => (pc.hosts = [row({ status: 'disabled' })]),
+      () => (pc.workspaces = new Set())
+    ]) {
+      pc.hosts = [row()]
+      pc.workspaces = new Set([WS])
+      arrange()
+      const res = await f.inject({
+        url: '/api/items/x',
+        headers: { host: 'suppliers.example.test' }
+      })
+      expect(res.statusCode).toBe(200)
+      expect(res.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
+    }
+    await f.close()
+  })
+
+  it('self-hosted: a cold cache reads the config once and refuses a partner host (fail closed)', async () => {
+    resetPartnerHostsForTest({})
+    pc.coldPeek = true
+    const f = await dbApp()
+    // Nothing cached yet: the gate reads the config once (pc.calls) and, finding an active partner
+    // host, refuses — it never serves the internal app while "not warmed".
+    const res = await f.inject({ url: '/api/items/x', headers: { host: 'suppliers.example.test' } })
+    expect(res.statusCode).toBe(404)
+    expect(res.json()).toEqual({ error: 'Not found' })
+    expect(pc.calls).toBe(1)
+    // A non-partner host on a cold cache reads once too, then serves internally.
+    pc.calls = 0
+    const internal = await f.inject({ url: '/api/items/x', headers: { host: 'intranet.test' } })
+    expect(internal.statusCode).toBe(200)
+    expect(internal.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
+    expect(pc.calls).toBe(1)
+    await f.close()
+  })
+
+  it('self-hosted: a cold cache whose config read FAILS refuses (fail closed, no internal leak)', async () => {
+    resetPartnerHostsForTest({})
+    pc.coldPeek = true
+    pc.throws = true
+    const f = await dbApp()
+    // The host could not be judged (cold cache + database error): refuse, never internal.
+    for (const url of ['/api/items/x', '/api/auth/me', '/']) {
+      const res = await f.inject({ url, headers: { host: 'suppliers.example.test' } })
+      expect(res.statusCode, url).toBe(404)
+      expect(res.json(), url).toEqual({ error: 'Not found' })
+    }
+    await f.close()
+  })
+
+  it('cloud: the self-hosted no-proof host check never fires (edge-auth owns it)', async () => {
+    resetPartnerHostsForTest({ CLOUD_META_DB_URL: 'postgres://meta' })
+    const f = await dbApp({ tenantHook: true })
+    // In cloud the Host is the tenant's, never the partner host; a no-proof request is internal
+    // (tenant.ts's edge-auth gate, not this check, refuses forged ones). No config read here.
+    const res = await f.inject({ url: '/api/items/x', headers: { host: 'suppliers.example.test' } })
     expect(res.statusCode).toBe(200)
     expect(res.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
     expect(pc.calls).toBe(0)

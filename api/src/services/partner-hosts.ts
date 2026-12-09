@@ -298,7 +298,7 @@ function partnerHostNameOf(
 /** A candidate the late gate judges against the database: the claimed host name, the name it is
  *  reported as when unproven, and the SHA-256 of each proof value (the proof itself is never kept
  *  on the request). */
-type Pending = { name: string; plain: string; digests: Buffer[] }
+type Pending = { name: string; plain: string; digests: Buffer[]; verify?: boolean }
 const PENDING = Symbol('nivaro.partnerHostPending')
 type PendingRequest = FastifyRequest & { [PENDING]?: Pending }
 
@@ -317,7 +317,17 @@ function judge(req: FastifyRequest): { entry: PartnerHost | null; pending: Pendi
   const { proof, edgeHost, offEdge } = partnerHeaders(req.headers as Record<string, unknown>, cfg)
   // Cloud: partner headers that did not come through the edge are never internal: strict.
   if (offEdge) return { entry: strictEntry(''), pending: null }
-  if (!present(proof) && !present(edgeHost)) return { entry: null, pending: null }
+  if (!present(proof) && !present(edgeHost)) {
+    // Self-hosted: a request with NO proof is internal here (entry null), but it must never reach
+    // the internal app when its Host is a configured partner host (finding F1) — the late gate
+    // refuses it then. Cloud is covered upstream by the edge-auth gate (middleware/tenant.ts), so
+    // only self-hosted needs the check; a request with no host name is plainly internal.
+    if (!cfg.cloud) {
+      const plain = normalizeHost(req.hostname ?? '')
+      if (plain) return { entry: null, pending: { name: '', plain, digests: [], verify: true } }
+    }
+    return { entry: null, pending: null }
+  }
   const { claimed, plain } = partnerHostNameOf(req, edgeHost)
   // Test seam: a static host is judged by the static proof alone, at once (never in production).
   const envHost = cfg.proofDigest && claimed ? cfg.hosts.find((x) => x.host === claimed) : undefined
@@ -493,6 +503,28 @@ export async function partnerHostLateGate(req: FastifyRequest, reply: FastifyRep
   const pending = (req as PendingRequest)[PENDING]
   if (!pending) return
   delete (req as PendingRequest)[PENDING]
+  if (pending.verify) {
+    // A self-hosted request that carried no proof (finding F1). Internal UNLESS its Host is a
+    // configured active partner host — then the internal app must never answer there, so refuse.
+    // The host set is a synchronous peek at the already-cached partner config (no per-request
+    // database read); it survives a transient database blip, since a failed config read never
+    // clears the cache and any partner-host change forgets it. When nothing is cached yet (a cold
+    // process) the config is read once. This gate FAILS CLOSED: a host that could not be judged —
+    // the one-time read failed — is refused, never served the internal app on a database error.
+    try {
+      const { partnerActiveHostsSync, partnerActiveHosts } = await import('./partner/config.js')
+      const active = partnerActiveHostsSync() ?? (await partnerActiveHosts())
+      if (active.has(pending.plain)) {
+        req.partnerHost = strictEntry(pending.plain)
+        return notFound(reply)
+      }
+    } catch {
+      // Could not judge the host (cold cache + a failed config read): fail closed.
+      req.partnerHost = strictEntry(pending.plain)
+      return notFound(reply)
+    }
+    return
+  }
   let entry: PartnerHost = strictEntry(pending.plain)
   try {
     const { partnerConfig } = await import('./partner/config.js')
