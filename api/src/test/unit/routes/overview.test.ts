@@ -43,7 +43,8 @@ const loaders = vi.hoisted(() => ({
 }))
 vi.mock('../../../services/overview/data.js', () => loaders)
 vi.mock('../../../services/inactive-people-offload.js', () => ({
-  loadOffloadReport: loaders.loadOffloadReport
+  loadOffloadReport: loaders.loadOffloadReport,
+  parseOffloadSort: (v: unknown) => (v === 'suspended_desc' || v === 'suspended_asc' ? v : 'work')
 }))
 
 import { overviewRoutes } from '../../../routes/overview.js'

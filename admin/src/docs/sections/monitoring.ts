@@ -1320,6 +1320,10 @@ export const dataIntegrityGuide: DocSection = {
     },
     {
       type: 'p',
+      text: 'Each row shows when the account was suspended or redacted — only a date something recorded (the activity row or user edit that suspended it, or the redaction date), never the last directory check; a dash means nothing says when. **Sort by** orders the list by most to hand on (the default) or by **Suspended date**, newest first; the arrow button next to it flips to oldest first. People with no recorded date always come last.'
+    },
+    {
+      type: 'p',
       text: 'Expand a person to see each link type with its count. Record links list the records and can be handed to an active person — each write goes through the items service as you, so permissions, hooks and revisions apply, and a junction link the successor already holds is removed rather than doubled. Seats and team places list the pipeline, state, scope and who else holds the place; one with nobody else who can act is flagged, and any selection can be handed on or removed. Machine accounts (integration, bot, service) are never listed.'
     },
     {
@@ -1328,7 +1332,7 @@ export const dataIntegrityGuide: DocSection = {
       rows: [
         [
           '`GET /api/inactive-user-links?fresh=1`',
-          'The scan: sources, people, per-source counts (admin; cached 2 minutes).'
+          'The scan: sources, people (with `suspended_at`), per-source counts (admin; cached 2 minutes).'
         ],
         [
           '`GET /api/inactive-user-links/:userId/records?source=`',
@@ -1344,7 +1348,7 @@ export const dataIntegrityGuide: DocSection = {
         ],
         [
           '`GET /api/inactive-user-links/offload`',
-          'The People to offload list: suspended or redacted people who still hold work, most first, with counts per kind (admin; cached 1 minute).'
+          'The People to offload list: suspended or redacted people who still hold work, most first, with counts per kind (admin; cached 1 minute). `?sort=suspended_desc` / `suspended_asc` orders by when they were suspended (undated last) before the list is cut to 50.'
         ]
       ]
     },
@@ -1355,7 +1359,7 @@ export const dataIntegrityGuide: DocSection = {
     },
     {
       type: 'p',
-      text: 'The **People to offload** card lists those people — name, when and how they were suspended, and how much they hold by kind — most work first. Each row opens this tab on that person (`?person=<id>`), where the work is handed on. It draws nothing when nobody holds work. In the admin app it is an Overview section (administrators only, on by default, hide it in Customize); in the EFP portal it is the dashboard card "People to offload", placed beside "People needing attention". Approvals are listed but cannot be reassigned from here: change the approver on the approval chain.'
+      text: 'The **People to offload** card lists those people — name, when and how they were suspended, and how much they hold by kind — most work first, or by suspended date (newest or oldest first) with the Sort control on the card. Each row opens this tab on that person (`?person=<id>`), where the work is handed on. It draws nothing when nobody holds work. In the admin app it is an Overview section (administrators only, on by default, hide it in Customize); in the EFP portal it is the dashboard card "People to offload", placed beside "People needing attention". Approvals are listed but cannot be reassigned from here: change the approver on the approval chain.'
     },
     { type: 'h2', id: 'orphans', text: 'Orphans' },
     {

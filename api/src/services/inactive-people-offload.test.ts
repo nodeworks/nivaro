@@ -11,7 +11,12 @@ vi.mock('./read-gate.js', () => ({
   sharedGatedRead: async (_k: string, _w: string, fn: () => unknown) => ({ value: await fn() })
 }))
 
-import { bucketOf, offloadFromScan } from './inactive-people-offload.js'
+import {
+  bucketOf,
+  offloadFromScan,
+  parseOffloadSort,
+  sortOffload
+} from './inactive-people-offload.js'
 
 const src = (key: string, role: string, scope: 'open' | 'all') => ({
   key,
@@ -85,5 +90,60 @@ describe('offloadFromScan', () => {
     expect(byId.get('E')?.state_label).toBe('Redacted')
     expect(byId.get('E')?.last_access).toBe('2025-12-16T14:17:03.413Z')
     expect(byId.get('E')?.since).toBeNull()
+  })
+})
+
+describe('sorting by suspended date', () => {
+  const sources = [src('builtin:tasks', 'assignment', 'open')] as never
+  const person = (id: string, tasks: number, since: string | null) => ({
+    user: {
+      id,
+      name: id,
+      email: null,
+      status: 'suspended',
+      reason: 'suspended',
+      last_access: null,
+      suspended_at: since
+    },
+    total: 0,
+    links: [{ source: 'builtin:tasks', count: tasks }]
+  })
+  const people = offloadFromScan({
+    sources,
+    users: [
+      person('OLD', 1, '2026-01-05T00:00:00.000Z'),
+      person('NODATE', 9, null),
+      person('NEW', 2, '2026-11-30T00:00:00.000Z'),
+      person('MID', 5, '2026-06-01T00:00:00.000Z')
+    ] as never
+  })
+
+  it('carries the scan suspended date as since', () => {
+    expect(people.find((p) => p.id === 'NEW')?.since).toBe('2026-11-30T00:00:00.000Z')
+  })
+
+  it('newest first and oldest first; people with no date always last', () => {
+    expect(sortOffload(people, 'suspended_desc').map((p) => p.id)).toEqual([
+      'NEW',
+      'MID',
+      'OLD',
+      'NODATE'
+    ])
+    expect(sortOffload(people, 'suspended_asc').map((p) => p.id)).toEqual([
+      'OLD',
+      'MID',
+      'NEW',
+      'NODATE'
+    ])
+  })
+
+  it('the default is still most work first', () => {
+    expect(sortOffload(people, 'work').map((p) => p.id)).toEqual(['NODATE', 'MID', 'NEW', 'OLD'])
+  })
+
+  it('an unknown sort falls back to most work', () => {
+    expect(parseOffloadSort('suspended_asc')).toBe('suspended_asc')
+    expect(parseOffloadSort('drop table')).toBe('work')
+    expect(parseOffloadSort(undefined)).toBe('work')
   })
 })

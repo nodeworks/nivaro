@@ -1,13 +1,22 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, RotateCw, Search, UserX } from 'lucide-react'
+import {
+  ArrowDownNarrowWide,
+  ArrowUpNarrowWide,
+  ChevronDown,
+  ChevronRight,
+  RotateCw,
+  Search,
+  UserX
+} from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useItemNavigation, useNavigation, useNivaroClient } from '../../context'
 import { get, post } from '../../lib/commands'
 import { type FindingRef, type ResolvedMark, useResolvedFindings } from '../../lib/live-findings'
 import { userErrorMessage } from '../../lib/safe-error'
-import { cn, formatRelative } from '../../lib/utils'
+import { cn, formatDate, formatRelative } from '../../lib/utils'
 import { FindingFixedMark } from '../FindingFixedMark'
 import { UserAvatar } from '../UserAvatar'
+import { SimpleSelect } from '../ui/SimpleSelect'
 
 /**
  * Data Integrity → People. Accounts that can no longer act (suspended,
@@ -45,10 +54,41 @@ interface PersonLinks {
     status: string | null
     reason: Reason
     last_access: string | null
+    /** When the account was suspended or redacted (a date something recorded); null = not
+     *  known, and always null on an older server. */
+    suspended_at?: string | null
   }
   total: number
   links: Array<{ source: string; count: number }>
 }
+
+export type PeopleSort = 'work' | 'suspended'
+export type SortDir = 'desc' | 'asc'
+
+/**
+ * Pure: the list order. 'work' = most to hand on first (the default). 'suspended' = by when the
+ * account was suspended, newest first (desc) or oldest first (asc); people with no recorded date
+ * always sort last, either way. Ties by most work.
+ */
+export function sortInactivePeople<
+  T extends { total: number; user: { suspended_at?: string | null } }
+>(people: T[], sort: PeopleSort, dir: SortDir = 'desc'): T[] {
+  if (sort === 'work') return [...people].sort((a, b) => b.total - a.total)
+  const sign = dir === 'asc' ? 1 : -1
+  return [...people].sort((a, b) => {
+    const x = a.user.suspended_at ? Date.parse(a.user.suspended_at) : Number.NaN
+    const y = b.user.suspended_at ? Date.parse(b.user.suspended_at) : Number.NaN
+    const xs = !Number.isNaN(x)
+    const ys = !Number.isNaN(y)
+    if (!xs || !ys) return xs ? -1 : ys ? 1 : b.total - a.total
+    return x === y ? b.total - a.total : (x - y) * sign
+  })
+}
+
+const SORT_OPTIONS = [
+  { value: 'work', label: 'Most to hand on' },
+  { value: 'suspended', label: 'Suspended date' }
+]
 
 interface Scan {
   sources: LinkSource[]
@@ -100,6 +140,8 @@ export function InactiveUserLinksView({
   const [withOwn, setWithOwn] = useState(false)
   const [withSeats, setWithSeats] = useState(true)
   const [reason, setReason] = useState<Reason | null>(null)
+  const [sort, setSort] = useState<PeopleSort>('work')
+  const [sortDir, setSortDir] = useState<SortDir>('desc')
   const [q, setQ] = useState('')
   const [expanded, setExpanded] = useState<string | null>(focusUserId ?? null)
   const [focus, setFocus] = useState<string | null>(focusUserId ?? null)
@@ -139,7 +181,7 @@ export function InactiveUserLinksView({
 
   const people = useMemo(() => {
     const needle = q.trim().toLowerCase()
-    return (scan.data?.users ?? [])
+    const listed = (scan.data?.users ?? [])
       .map((p) => {
         // Record links lead; seats move from the account page, so they trail.
         const links = p.links
@@ -156,8 +198,9 @@ export function InactiveUserLinksView({
       .filter(
         (p) => !needle || `${p.user.name} ${p.user.email ?? ''}`.toLowerCase().includes(needle)
       )
-      .sort((a, b) => b.total - a.total)
-  }, [scan.data, sources, q, visible, focus])
+    // The whole scan is in the browser, so the order is applied here.
+    return sortInactivePeople(listed, sort, sortDir)
+  }, [scan.data, sources, q, visible, focus, sort, sortDir])
 
   const byReason = useMemo(() => {
     const out: Record<Reason, number> = { suspended: 0, redacted: 0, anonymised: 0, placeholder: 0 }
@@ -277,6 +320,41 @@ export function InactiveUserLinksView({
                 </span>
               </button>
             ) : null
+          )}
+        </span>
+        <span className='flex items-center gap-1.5' data-inactive-sort>
+          <span className='text-[11.5px] text-slate-500 dark:text-muted-foreground'>Sort by</span>
+          <SimpleSelect
+            value={sort}
+            onChange={(v) => {
+              setSort(v as PeopleSort)
+              // Newest first each time the date sort is picked.
+              if (v === 'suspended') setSortDir('desc')
+            }}
+            options={SORT_OPTIONS}
+            ariaLabel='Sort people by'
+            className='h-8 w-[148px] rounded-md border-slate-200 px-2 text-[12px] text-slate-700 dark:border-border dark:text-foreground'
+            triggerProps={{ 'data-inactive-sort-by': sort }}
+          />
+          {sort === 'suspended' && (
+            <button
+              type='button'
+              onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}
+              aria-label={
+                sortDir === 'desc'
+                  ? 'Newest first — switch to oldest first'
+                  : 'Oldest first — switch to newest first'
+              }
+              className='inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 px-2 text-[12px] font-medium text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-border dark:text-muted-foreground dark:hover:text-foreground'
+              data-inactive-sort-dir={sortDir}
+            >
+              {sortDir === 'desc' ? (
+                <ArrowDownNarrowWide className='h-3.5 w-3.5' />
+              ) : (
+                <ArrowUpNarrowWide className='h-3.5 w-3.5' />
+              )}
+              {sortDir === 'desc' ? 'Newest first' : 'Oldest first'}
+            </button>
           )}
         </span>
         <span className='ml-auto flex flex-wrap items-center gap-x-4 gap-y-1'>
@@ -441,14 +519,28 @@ function PersonRow({
             {u.email ?? '—'}
           </span>
         </span>
+        {/* Fixed slot: the date beside it lines up whatever the state word's width. */}
+        <span className='flex w-[84px] shrink-0'>
+          <span
+            className={cn('rounded px-1.5 py-0.5 text-[10.5px] font-medium', REASON_CLS[u.reason])}
+            data-tip={REASON_TIP[u.reason]}
+          >
+            {REASON_LABEL[u.reason]}
+          </span>
+        </span>
+        {/* When it happened — a fixed slot so the column lines up (placeholders: empty). */}
         <span
-          className={cn(
-            'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium',
-            REASON_CLS[u.reason]
-          )}
-          data-tip={REASON_TIP[u.reason]}
+          className='w-[84px] shrink-0 text-[11px] tabular-nums text-slate-500 dark:text-muted-foreground'
+          data-tip={
+            u.reason === 'placeholder'
+              ? undefined
+              : u.suspended_at
+                ? `${REASON_LABEL[u.reason]} ${formatDate(u.suspended_at)}`
+                : 'No record says when'
+          }
+          data-inactive-suspended-at={u.suspended_at ?? ''}
         >
-          {REASON_LABEL[u.reason]}
+          {u.reason === 'placeholder' ? '' : u.suspended_at ? formatDate(u.suspended_at) : '—'}
         </span>
         <span className='hidden min-w-0 flex-1 truncate text-[11.5px] text-slate-500 md:block dark:text-muted-foreground'>
           {person.links

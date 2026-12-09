@@ -4,7 +4,7 @@ import { adminRefusal, requireAdminOrPermission } from '../middleware/authentica
 import { logActivity } from '../services/activity.js'
 import { PEOPLE_HANDOFF_INACTIVE } from '../services/core-permissions/integrations-people-ops.js'
 import { holderMayUseSource, holderScan, holderVisible } from '../services/inactive-links-holder.js'
-import { loadOffloadReport } from '../services/inactive-people-offload.js'
+import { loadOffloadReport, parseOffloadSort } from '../services/inactive-people-offload.js'
 import {
   actOnPlatformEntries,
   discoverLinkSources,
@@ -46,12 +46,15 @@ export async function inactiveUserLinkRoutes(app: FastifyInstance) {
   })
 
   // "People to offload" (dashboard widget + Overview section): suspended/redacted people who
-  // still hold work, most first, with counts per kind. Admin only (the hook above).
+  // still hold work, most first (or ?sort=suspended_desc|suspended_asc: by when they were
+  // suspended, undated last), with counts per kind. Admin only (the hook above).
   app.get('/offload', async (req, reply) => {
     const refused = adminRefusal(req)
     if (refused) return reply.code(403).send(refused)
-    const q = req.query as { fresh?: string }
-    return { data: await loadOffloadReport({ fresh: q.fresh === '1' }) }
+    const q = req.query as { fresh?: string; sort?: string }
+    return {
+      data: await loadOffloadReport({ fresh: q.fresh === '1', sort: parseOffloadSort(q.sort) })
+    }
   })
 
   app.get('/:userId/records', async (req, reply) => {

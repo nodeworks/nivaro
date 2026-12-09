@@ -1,4 +1,5 @@
 import { db } from '../db/index.js'
+import { whereInList } from './db-batch.js'
 
 /**
  * Why an account cannot sign in (#512).
@@ -164,4 +165,103 @@ function describe(source: SuspensionReason['source']): string {
     default:
       return 'Suspended'
   }
+}
+
+const isoOf = (v: unknown): string | null => {
+  if (v == null || v === '') return null
+  const d = v instanceof Date ? v : new Date(v as string | number)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+/** Pure: does this revision delta (JSON text) suspend or redact the account? */
+export function deltaSuspends(delta: unknown): boolean {
+  if (typeof delta !== 'string' || !delta) return false
+  try {
+    const d = JSON.parse(delta) as Record<string, unknown>
+    return d.status === 'suspended' || d.is_redacted === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Pure: the newest suspension date per account (upper-cased id) from the rows the batch read
+ * found — the evidence suspensionReason reads one account at a time: a mechanism activity row,
+ * or a plain edit whose revision flipped status / is_redacted; then redacted_at when no row says
+ * when. An account with no recorded date is left out (never the last directory check).
+ */
+export function newestSuspensionDates(input: {
+  mechanism: Array<{ item: unknown; at: unknown }>
+  edits: Array<{ item: unknown; at: unknown; delta: unknown }>
+  redacted: Array<{ id: unknown; redacted_at: unknown }>
+}): Map<string, string> {
+  const out = new Map<string, string>()
+  const keep = (id: unknown, at: unknown) => {
+    const iso = isoOf(at)
+    if (id == null || !iso) return
+    const key = String(id).toUpperCase()
+    const was = out.get(key)
+    if (!was || iso > was) out.set(key, iso)
+  }
+  for (const r of input.mechanism) keep(r.item, r.at)
+  for (const r of input.edits) if (deltaSuspends(r.delta)) keep(r.item, r.at)
+  for (const r of input.redacted) {
+    if (!out.has(String(r.id ?? '').toUpperCase())) keep(r.id, r.redacted_at)
+  }
+  return out
+}
+
+/**
+ * When each of these accounts was suspended or redacted, read in batches (the Inactive people
+ * scan and "People to offload" sort by it). Same evidence as `suspensionReason(id).at`, without
+ * one round trip per person. Upper-cased id → ISO date; an account with no recorded date is
+ * absent.
+ */
+export async function suspendedDates(userIds: string[]): Promise<Map<string, string>> {
+  const ids = [...new Set(userIds.map((id) => String(id)))]
+  if (ids.length === 0) return new Map()
+  const mechanism: Array<{ item: unknown; at: unknown }> = []
+  const edits: Array<{ item: unknown; at: unknown; delta: unknown }> = []
+  const redacted: Array<{ id: unknown; redacted_at: unknown }> = []
+  for (let i = 0; i < ids.length; i += 300) {
+    const chunk = ids.slice(i, i + 300)
+    // nivaro_activity.item is text and an id may have been written in either case (Postgres
+    // compares text case-sensitively): ask for every spelling.
+    const items = [...new Set(chunk.flatMap((id) => [id, id.toUpperCase(), id.toLowerCase()]))]
+    const [m, e, r] = await Promise.all([
+      whereInList(
+        db('nivaro_activity as a')
+          .where('a.collection', 'nivaro_users')
+          .whereIn('a.action', Object.keys(ACTION_SOURCE)),
+        'a.item',
+        items
+      )
+        .groupBy('a.item')
+        .select('a.item')
+        .max('a.timestamp as at') as unknown as Promise<Array<{ item: unknown; at: unknown }>>,
+      whereInList(
+        db('nivaro_activity as a')
+          .join('nivaro_revisions as r', 'r.activity', 'a.id')
+          .where('a.collection', 'nivaro_users')
+          .where('a.action', 'update')
+          .where((q) =>
+            q
+              .where('r.delta', 'like', '%"status":"suspended"%')
+              .orWhere('r.delta', 'like', '%"is_redacted":true%')
+          ),
+        'a.item',
+        items
+      ).select('a.item', 'a.timestamp as at', 'r.delta') as unknown as Promise<
+        Array<{ item: unknown; at: unknown; delta: unknown }>
+      >,
+      whereInList(db('nivaro_users').where('is_redacted', true), 'id', chunk).select(
+        'id',
+        'redacted_at'
+      ) as unknown as Promise<Array<{ id: unknown; redacted_at: unknown }>>
+    ])
+    mechanism.push(...m)
+    edits.push(...e)
+    redacted.push(...r)
+  }
+  return newestSuspensionDates({ mechanism, edits, redacted })
 }

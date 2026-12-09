@@ -77,7 +77,7 @@ const emptyCounts = (): Record<OffloadBucket, number> => ({
   records: 0
 })
 
-/** Pure: the people with work to hand on, most work first (no `since`/`why` yet). */
+/** Pure: the people with work to hand on, most work first (`since` from the scan, no `why` yet). */
 export function offloadFromScan(scan: {
   sources: LinkSource[]
   users: InactiveUserLinks[]
@@ -109,7 +109,7 @@ export function offloadFromScan(scan: {
       status: u.user.status,
       reason: u.user.reason as OffloadPerson['reason'],
       state_label: u.user.reason === 'suspended' ? 'Suspended' : 'Redacted',
-      since: null,
+      since: u.user.suspended_at ?? null,
       last_access: u.user.last_access ?? null,
       role: null,
       zones: [],
@@ -124,23 +124,50 @@ export function offloadFromScan(scan: {
   return out.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
 }
 
-const cacheState = tenantState<{ at: number; value: Promise<OffloadReport> | null }>(() => ({
-  at: 0,
-  value: null
-}))
+/** How the card orders people: most work first (default), or by when they were suspended. */
+export type OffloadSort = 'work' | 'suspended_desc' | 'suspended_asc'
+export const OFFLOAD_SORTS: readonly OffloadSort[] = ['work', 'suspended_desc', 'suspended_asc']
+
+export function parseOffloadSort(v: unknown): OffloadSort {
+  return OFFLOAD_SORTS.includes(v as OffloadSort) ? (v as OffloadSort) : 'work'
+}
+
+/**
+ * Pure: the people in the chosen order. By suspended date, newest or oldest first — people
+ * with no recorded date always last (either direction), ties by most work then name.
+ */
+export function sortOffload(people: OffloadPerson[], sort: OffloadSort): OffloadPerson[] {
+  const byWork = (a: OffloadPerson, b: OffloadPerson) =>
+    b.total - a.total || a.name.localeCompare(b.name)
+  if (sort === 'work') return [...people].sort(byWork)
+  const dir = sort === 'suspended_asc' ? 1 : -1
+  return [...people].sort((a, b) => {
+    if (!a.since || !b.since) return a.since ? -1 : b.since ? 1 : byWork(a, b)
+    return a.since === b.since ? byWork(a, b) : (a.since < b.since ? -1 : 1) * dir
+  })
+}
+
+const cacheState = tenantState<Map<OffloadSort, { at: number; value: Promise<OffloadReport> }>>(
+  () => new Map()
+)
 const TTL_MS = 60_000
 
 export function bustOffloadCache() {
-  cacheState().value = null
+  cacheState().clear()
 }
 
-/** The widget's data: one scan (cached 2 min underneath), `since`/`why` for the people shown. */
-export async function loadOffloadReport(opts: { fresh?: boolean } = {}): Promise<OffloadReport> {
+/** The widget's data: one scan (cached 2 min underneath), `why` for the people shown. The
+ *  order is applied BEFORE the cut to 50, so "oldest suspended" means oldest of everyone. */
+export async function loadOffloadReport(
+  opts: { fresh?: boolean; sort?: OffloadSort } = {}
+): Promise<OffloadReport> {
+  const sort = opts.sort ?? 'work'
   const cache = cacheState()
-  if (!opts.fresh && cache.value && Date.now() - cache.at < TTL_MS) return cache.value
-  const run = sharedGatedRead('inactive-offload', 'overview', async () => {
+  const hit = cache.get(sort)
+  if (!opts.fresh && hit && Date.now() - hit.at < TTL_MS) return hit.value
+  const run = sharedGatedRead(`inactive-offload:${sort}`, 'overview', async () => {
     const scan = await scanInactiveUserLinks({ fresh: opts.fresh })
-    const all = offloadFromScan(scan)
+    const all = sortOffload(offloadFromScan(scan), sort)
     const shown = all.slice(0, MAX_PEOPLE)
     // Why/when is read per person (activity + revisions): only for the rows on screen.
     for (let i = 0; i < shown.length; i += 5) {
@@ -148,7 +175,8 @@ export async function loadOffloadReport(opts: { fresh?: boolean } = {}): Promise
         shown.slice(i, i + 5).map(async (p) => {
           const r = await suspensionReason(p.id).catch(() => null)
           if (!r) return
-          p.since = r.at
+          // The scan's batch read is the same evidence; keep its date so the order holds.
+          p.since = p.since ?? r.at
           p.why = r.text
           p.why_source = r.source
         })
@@ -163,10 +191,9 @@ export async function loadOffloadReport(opts: { fresh?: boolean } = {}): Promise
       generated_at: new Date().toISOString()
     } satisfies OffloadReport
   }).then((r) => r.value)
-  cache.at = Date.now()
-  cache.value = run
+  cache.set(sort, { at: Date.now(), value: run })
   run.catch(() => {
-    if (cache.value === run) cache.value = null
+    if (cache.get(sort)?.value === run) cache.delete(sort)
   })
   return run
 }

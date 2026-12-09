@@ -13,7 +13,7 @@ vi.mock('../db/index.js', () => {
   return { db: (table: string) => chain(table) }
 })
 
-import { suspensionReason } from './account-status.js'
+import { deltaSuspends, newestSuspensionDates, suspensionReason } from './account-status.js'
 
 describe('suspensionReason fallbacks (no activity row)', () => {
   beforeEach(() => {
@@ -64,5 +64,37 @@ describe('suspensionReason fallbacks (no activity row)', () => {
     const r = await suspensionReason('C')
     expect(r?.source).toBe('retention')
     expect(r?.at).toBe(when.toISOString())
+  })
+})
+
+describe('newestSuspensionDates (batched suspended date)', () => {
+  it('takes the newest recorded suspension per account, falling back to redacted_at', () => {
+    const out = newestSuspensionDates({
+      mechanism: [
+        { item: 'aa', at: new Date('2026-03-01T00:00:00Z') },
+        { item: 'AA', at: new Date('2026-05-01T00:00:00Z') }
+      ],
+      edits: [
+        { item: 'bb', at: '2026-04-02T00:00:00Z', delta: '{"status":"suspended"}' },
+        { item: 'bb', at: '2026-09-02T00:00:00Z', delta: '{"status":"active"}' },
+        { item: 'aa', at: '2026-02-01T00:00:00Z', delta: '{"is_redacted":true}' }
+      ],
+      redacted: [
+        { id: 'cc', redacted_at: new Date('2026-07-07T00:00:00Z') },
+        { id: 'AA', redacted_at: new Date('2020-01-01T00:00:00Z') }
+      ]
+    })
+    expect(out.get('AA')).toBe('2026-05-01T00:00:00.000Z')
+    expect(out.get('BB')).toBe('2026-04-02T00:00:00.000Z')
+    expect(out.get('CC')).toBe('2026-07-07T00:00:00.000Z')
+    expect(out.has('DD')).toBe(false)
+  })
+
+  it('only a delta that suspends or redacts counts', () => {
+    expect(deltaSuspends('{"status":"suspended","title":"x"}')).toBe(true)
+    expect(deltaSuspends('{"is_redacted":true}')).toBe(true)
+    expect(deltaSuspends('{"status":"active"}')).toBe(false)
+    expect(deltaSuspends('not json')).toBe(false)
+    expect(deltaSuspends(null)).toBe(false)
   })
 })

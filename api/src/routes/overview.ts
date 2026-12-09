@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { requireAdmin, requireAuth } from '../middleware/authenticate.js'
-import { loadOffloadReport } from '../services/inactive-people-offload.js'
+import { loadOffloadReport, parseOffloadSort } from '../services/inactive-people-offload.js'
 import {
   loadConfigChanges,
   loadFollowing,
@@ -57,9 +57,10 @@ export async function overviewRoutes(app: FastifyInstance): Promise<void> {
     data: await loadPeopleWaiting()
   }))
 
-  /** Suspended/redacted people who still hold work to hand on (the "People to offload" card). */
-  app.get('/people-to-offload', { preHandler: requireAdmin }, async () => ({
-    data: await loadOffloadReport()
+  /** Suspended/redacted people who still hold work to hand on (the "People to offload" card);
+   *  ?sort=suspended_desc|suspended_asc orders by when they were suspended (default most work). */
+  app.get('/people-to-offload', { preHandler: requireAdmin }, async (req) => ({
+    data: await loadOffloadReport({ sort: parseOffloadSort((req.query as { sort?: string }).sort) })
   }))
 
   app.get('/usage', { preHandler: requireAdmin }, async () => ({

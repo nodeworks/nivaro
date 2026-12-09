@@ -4,6 +4,7 @@ import { db } from '../db/index.js'
 import { onOwnersChanged } from '../db/owner-signal.js'
 import { rawRows } from '../db/raw-rows.js'
 import { boolLit, sqlDialect } from '../db/sql-dialect.js'
+import { suspendedDates } from './account-status.js'
 import { tenantState } from './ai-tenant-state.js'
 import { selectInChunks } from './db-batch.js'
 import { getLabels } from './queues.js'
@@ -55,6 +56,9 @@ export interface InactiveUserLinks {
     status: string | null
     reason: InactiveReason
     last_access: string | null
+    /** When the account was suspended or redacted — only a date something recorded
+     *  (account-status.ts suspendedDates); null for placeholders and when nothing says. */
+    suspended_at: string | null
   }
   total: number
   links: Array<{ source: string; count: number }>
@@ -488,10 +492,18 @@ export async function scanInactiveUserLinks(opts: { fresh?: boolean } = {}) {
           .select('id', 'first_name', 'last_name', 'email', 'status', 'is_redacted', 'last_access')
       )) as Array<Record<string, unknown>>)
     : []
-  const users: InactiveUserLinks[] = rows
-    .map((u) => {
+  const labelled = rows.map((u) => ({
+    u,
+    who: inactivePersonLabel(u as Parameters<typeof inactivePersonLabel>[0])
+  }))
+  // When each was suspended/redacted (the list sorts by it). Placeholders were never people
+  // here, so never asked. A failed read leaves the dates empty, never the scan.
+  const since = await suspendedDates(
+    labelled.filter((x) => x.who.reason !== 'placeholder').map((x) => String(x.u.id))
+  ).catch(() => new Map<string, string>())
+  const users: InactiveUserLinks[] = labelled
+    .map(({ u, who }) => {
       const links = (byUser.get(String(u.id).toUpperCase()) ?? []).sort((a, b) => b.count - a.count)
-      const who = inactivePersonLabel(u as Parameters<typeof inactivePersonLabel>[0])
       return {
         user: {
           id: String(u.id),
@@ -499,7 +511,9 @@ export async function scanInactiveUserLinks(opts: { fresh?: boolean } = {}) {
           email: who.email,
           status: (u.status as string | null) ?? null,
           reason: who.reason,
-          last_access: u.last_access ? new Date(u.last_access as string).toISOString() : null
+          last_access: u.last_access ? new Date(u.last_access as string).toISOString() : null,
+          suspended_at:
+            who.reason === 'placeholder' ? null : (since.get(String(u.id).toUpperCase()) ?? null)
         },
         total: links.reduce((a, l) => a + l.count, 0),
         links
