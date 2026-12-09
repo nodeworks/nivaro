@@ -34,7 +34,6 @@ import {
   normalizeChaosSettings
 } from '../../../services/chaos/settings.js'
 import {
-  ADDENDUMS_CREATE,
   AI_TASK_DO,
   CHAOS_OPERATE,
   HELP_VIDEOS_AUTHOR,
@@ -70,13 +69,12 @@ beforeEach(() => {
 })
 afterEach(() => _setChaosSettingsForTests(null))
 
-describe('the seven group-1 keys', () => {
+describe('the six group-1 keys', () => {
   it('are registered with labels and no default roles (day one unchanged)', () => {
     expect(PERMISSIONS.map((p) => p.key)).toEqual([
       HELP_VIDEOS_AUTHOR,
       RECORDS_TAKE_OVER_LOCK,
       RECORDS_CREATE_IN_STEP,
-      ADDENDUMS_CREATE,
       TRACKERS_CREATE_ISSUE,
       CHAOS_OPERATE,
       AI_TASK_DO
@@ -135,7 +133,7 @@ describe('core.records.take_over_lock', () => {
   })
 })
 
-describe('core.addendums.create', () => {
+describe('addendum role list (no special permission of its own)', () => {
   const enabled = (roles: unknown) => {
     tables.first.nivaro_collections = {
       addendums_enabled: 1,
@@ -146,16 +144,15 @@ describe('core.addendums.create', () => {
   const ask = (u: { id: string; role: string }) =>
     canCreateAddendum('workflows', 1, { roleId: u.role, isAdmin: false, user: u as never })
 
-  it('holder creates beside the allowed roles; Removed refused; members unaffected', async () => {
+  it('core.addendums.create is gone: only the listed roles create', async () => {
+    expect(PERMISSIONS.some((p) => p.key === 'core.addendums.create')).toBe(false)
     enabled([LISTED])
-    grant(ADDENDUMS_CREATE)
-    expect((await ask(holder)).ok).toBe(true)
-    expect((await ask(removed)).ok).toBe(false)
+    perms.held.set('h1', new Set(['core.addendums.create']))
+    expect((await ask(holder)).ok).toBe(false)
     expect((await ask(member)).ok).toBe(true)
-    expect((await ask(memberRemoved)).ok).toBe(true)
   })
 
-  it('role ids now match case-blind; a perm: entry admits its holders', async () => {
+  it('role ids match case-blind; a perm: entry admits its holders', async () => {
     enabled([LISTED.toLowerCase(), 'perm:custom.addenda'])
     expect((await ask({ id: 'x', role: LISTED.toUpperCase() })).ok).toBe(true)
     perms.held.set('h1', new Set(['custom.addenda']))
@@ -163,10 +160,9 @@ describe('core.addendums.create', () => {
     expect((await ask(removed)).ok).toBe(false)
   })
 
-  it('a collection with addendums off stays off for a holder', async () => {
+  it('a collection with addendums off stays off', async () => {
     tables.first.nivaro_collections = { addendums_enabled: 0 }
-    grant(ADDENDUMS_CREATE)
-    expect((await ask(holder)).ok).toBe(false)
+    expect((await ask(member)).ok).toBe(false)
   })
 })
 

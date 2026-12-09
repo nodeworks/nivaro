@@ -2,8 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db } from '../db/index.js'
 import type { User } from '../types.js'
 import { refreshAddendumRollups } from './addendum-rollups.js'
-import { ADDENDUMS_CREATE } from './core-permissions/role-lists.js'
-import { holdsPermission, permissionsForLists, roleListMatches } from './role-list-access.js'
+import { permissionsForLists, roleListMatches } from './role-list-access.js'
 
 /**
  * Addendum approval — the ONE apply-back implementation, shared by:
@@ -791,7 +790,7 @@ export async function canCreateAddendum(
     isAdmin?: boolean
     /**
      * The person asking (special permissions): a `perm:` entry in the allowed roles admits its
-     * holders, and core.addendums.create admits them beside the list. Absent = role only.
+     * holders. Absent = role only.
      */
     user?: User | null
     req?: FastifyRequest
@@ -821,7 +820,7 @@ export async function canCreateAddendum(
         { role: opts.roleId ?? null, isAdmin: false, permissions },
         true
       )
-      if (!listed && !(await holdsPermission(who, ADDENDUMS_CREATE, opts.req))) {
+      if (!listed) {
         return {
           ok: false,
           reason: 'Your role is not allowed to create addendums for this collection'

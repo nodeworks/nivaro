@@ -1,7 +1,8 @@
 import type { CorePermissionDef } from './index.js'
 
 /**
- * Core special permissions that stand beside a role-list setting (group 1). Each one is an extra
+ * Core special permissions that stand beside a role-list setting (group 1). Addendum creation is
+ * not one of them (removed 2026-12-09): only the collection's addendum role list decides it. Each one is an extra
  * way in: a site allows a person when its existing role list does (unchanged) OR they hold the
  * key. No default roles, so on day one nobody holds them and every site answers as before.
  * A person Removed from a key loses only what the key gave: a role named in the list still
@@ -10,7 +11,6 @@ import type { CorePermissionDef } from './index.js'
 export const HELP_VIDEOS_AUTHOR = 'core.help_videos.author'
 export const RECORDS_TAKE_OVER_LOCK = 'core.records.take_over_lock'
 export const RECORDS_CREATE_IN_STEP = 'core.records.create_in_step'
-export const ADDENDUMS_CREATE = 'core.addendums.create'
 export const TRACKERS_CREATE_ISSUE = 'core.trackers.create_issue'
 export const CHAOS_OPERATE = 'core.chaos.operate'
 export const AI_TASK_DO = 'core.ai.task_do'
@@ -26,7 +26,7 @@ export const PERMISSIONS: CorePermissionDef[] = [
   {
     key: RECORDS_TAKE_OVER_LOCK,
     label: 'Take over an edit lock',
-    description: "Take a record over from someone else who is editing it.",
+    description: 'Take a record over from someone else who is editing it.',
     unlocks:
       'Take over on a record another person has open for editing, beside the roles named in the edit-lock settings.'
   },
@@ -36,13 +36,6 @@ export const PERMISSIONS: CorePermissionDef[] = [
     description: 'Create a record that starts in a later pipeline step.',
     unlocks:
       "Creating a record in a later step of its pipeline, beside the roles named in the pipeline's binding settings. The steps those roles may pick still apply."
-  },
-  {
-    key: ADDENDUMS_CREATE,
-    label: 'Create addendums',
-    description: 'Create an addendum on a record whose collection allows addendums.',
-    unlocks:
-      "Creating addendums, beside the roles named in the collection's addendum settings. The collection's step rules still apply."
   },
   {
     key: TRACKERS_CREATE_ISSUE,
