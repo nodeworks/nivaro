@@ -1,10 +1,58 @@
 {
-  "generated_at": "2026-12-09T13:02:35.945Z",
+  "generated_at": "2026-12-09T17:04:33.564Z",
   "releases": [
+    {
+      "version": "0.3.266",
+      "tag": "v0.3.266",
+      "date": "2026-12-09T12:04:13-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "serve internally when the no-proof host gate's config read errors",
+              "hash": "3faa3cc9d"
+            },
+            {
+              "section": "Fixed",
+              "scope": "integrations",
+              "text": "Ready to send keeps its rail beside the records in efp-new",
+              "hash": "0852b6fc8"
+            },
+            {
+              "section": "Fixed",
+              "scope": "forecasts",
+              "text": "one-step create of a workflow with its forecast (EFP #1392)",
+              "hash": "4c12eb66f"
+            },
+            {
+              "section": "Fixed",
+              "scope": "partner",
+              "text": "refuse no-proof requests on configured partner hosts (self-hosted)",
+              "hash": "a32e1c5be"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "partner",
+              "text": "route and realtime tests mock the no-proof host gate's host set",
+              "hash": "765ceddaf"
+            }
+          ]
+        }
+      ],
+      "count": 5
+    },
     {
       "version": "0.3.265",
       "tag": "v0.3.265",
-      "date": "2026-12-09T08:02:14-05:00",
+      "date": "2026-12-09T08:02:36-05:00",
       "sections": [
         {
           "label": "Added",
