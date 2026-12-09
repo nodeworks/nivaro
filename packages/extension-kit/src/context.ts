@@ -1203,6 +1203,15 @@ export interface ExtensionContext {
      *  judgement requireAdmin makes for a request)? For work that acts later on someone's
      *  earlier say-so (a scheduled publish). Optional: an older API does not provide it. */
     isActiveAdmin?: (userId: string | null | undefined) => Promise<boolean>
+    /** Called after a person signs in through single sign-on (primary or additional OpenID
+     *  provider, a Hub sign-in, SAML) — once the session is made, and for a sign-in that waited
+     *  for its TOTP code, once the code is accepted. `email` is what the identity provider's
+     *  token said (the `email` claim, else `upn`), which can differ from the account's stored
+     *  email. Password and emailed-code sign-ins are not announced. Fire-and-forget: listeners
+     *  run off the request on the background pool, one at a time, each cut off after 30 s; a
+     *  throw or a hang is logged and never delays or fails the sign-in. Optional: an older API
+     *  does not provide it. */
+    onSignIn?: (fn: (event: SignInEvent) => void | Promise<void>) => void
   }
   /** Cloud-only context — populated when Nivaro Cloud (isNivaroCloud) is on. */
   cloud?: {
@@ -1456,6 +1465,16 @@ export interface MailboxMessage {
 export interface MailboxHeader {
   name: string
   value: string
+}
+
+/** A person just signed in through single sign-on (`ctx.auth.onSignIn`). */
+export interface SignInEvent {
+  /** The account that signed in (nivaro_users.id). */
+  userId: string
+  /** The identity provider token's email (`email` claim, else `upn`); null when it sent none. */
+  email: string | null
+  /** Which sign-in: the primary OpenID provider, an additional one, a Hub sign-in or SAML. */
+  provider: 'primary' | 'additional' | 'hub' | 'saml'
 }
 
 /** A record comment just stored (`ctx.comments.onCreated`). */

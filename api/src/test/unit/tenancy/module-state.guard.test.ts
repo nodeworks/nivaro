@@ -500,6 +500,8 @@ const SHARED: Record<string, string> = {
   'services/collections.ts :: metadataGen': GEN,
   'services/comment-listeners.ts :: isEnabled': FN_SLOT,
   'services/comment-listeners.ts :: listeners': REGISTRY,
+  'services/signin-listeners.ts :: isEnabled': FN_SLOT,
+  'services/signin-listeners.ts :: listeners': REGISTRY,
   'services/partner/reach.ts :: hooks': REGISTRY,
   'services/partner/insights.ts :: providers': REGISTRY,
   'services/partner/trail-words.ts :: registered': REGISTRY,

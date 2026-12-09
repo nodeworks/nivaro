@@ -102,6 +102,7 @@ import {
   noteSignInApp,
   noteSignInFailure
 } from '../services/sign-in-troubleshooter.js'
+import { type SignInEvent, signedIn } from '../services/signin-listeners.js'
 import {
   bindFromRequest,
   encodeBoundToken,
@@ -220,6 +221,9 @@ declare module '@fastify/session' {
     /** Multi-IdP (#538): nivaro_sso_providers row id the login started against.
      *  Absent = the primary env-configured issuer. */
     oidcProviderId?: number
+    /** The identity provider's email of a single sign-on waiting for its TOTP code: announced to
+     *  `ctx.auth.onSignIn` listeners once the code is accepted (services/signin-listeners.ts). */
+    pendingSignInClaim?: { userId: string; email: string | null; provider: SignInEvent['provider'] }
   }
 }
 
@@ -901,9 +905,17 @@ export async function authRoutes(app: FastifyInstance) {
       if (!(await signInAllowedByRole(user)))
         return refuseSuspended(req, reply, user.id, 'oidc', 'sign_in_disabled')
 
+      const signInProvider: SignInEvent['provider'] =
+        'hubSid' in profile ? 'hub' : providerId != null ? 'additional' : 'primary'
+
       // Second factor required — defer the full session until TOTP passes
       if (user.totp_enabled) {
         await beginPendingTotp(req, user.id)
+        req.session.pendingSignInClaim = {
+          userId: String(user.id),
+          email: profile.email || null,
+          provider: signInProvider
+        }
         if ('hubSid' in profile) req.session.pendingHubSid = profile.hubSid
         // Hub phase 7: the Entra evidence waits with the sign-in until TOTP passes.
         if (hubModeEnabled() && providerId == null)
@@ -924,6 +936,12 @@ export async function authRoutes(app: FastifyInstance) {
       req.session.returnTo = undefined
 
       await logActivity({ action: 'login', user: user.id, req })
+      // Extensions hear it off the request; never awaited, never fails the sign-in.
+      void signedIn({
+        userId: String(user.id),
+        email: profile.email || null,
+        provider: signInProvider
+      })
 
       return reply.redirect(returnTo)
     } catch (err) {
@@ -1108,6 +1126,8 @@ export async function authRoutes(app: FastifyInstance) {
     }
     const pendingEvidence = req.session.pendingHubIdpEvidence
     const pendingHubSid = req.session.pendingHubSid
+    const pendingClaim = req.session.pendingSignInClaim
+    req.session.pendingSignInClaim = undefined
     await signInSession(req, String(user.id), 'oidc', { viaHub: !!pendingHubSid })
     if (pendingHubSid) {
       req.session.signedInVia = 'hub'
@@ -1120,6 +1140,12 @@ export async function authRoutes(app: FastifyInstance) {
     req.session.returnTo = undefined
 
     await logActivity({ action: 'login', user: user.id, req })
+    if (pendingClaim?.userId === String(user.id))
+      void signedIn({
+        userId: pendingClaim.userId,
+        email: pendingClaim.email,
+        provider: pendingClaim.provider
+      })
 
     return reply.send({ ok: true, returnTo })
   })
@@ -1173,6 +1199,11 @@ export async function authRoutes(app: FastifyInstance) {
       // Honor TOTP pending flow, same as OIDC
       if (user.totp_enabled) {
         await beginPendingTotp(req, user.id)
+        req.session.pendingSignInClaim = {
+          userId: String(user.id),
+          email: identity.email || null,
+          provider: 'saml'
+        }
         return reply.redirect(loginUrlFor(req.session.returnTo, '?totp=1'))
       }
 
@@ -1182,6 +1213,7 @@ export async function authRoutes(app: FastifyInstance) {
       req.session.returnTo = undefined
 
       await logActivity({ action: 'login', user: user.id, req })
+      void signedIn({ userId: String(user.id), email: identity.email || null, provider: 'saml' })
 
       return reply.redirect(returnTo)
     } catch (err) {

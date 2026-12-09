@@ -132,6 +132,7 @@ import {
 import { announceRecordAspects } from '../services/record-events.js'
 import { runLongSql } from '../services/run-long.js'
 import { registerSearchScopes } from '../services/search-scopes.js'
+import { registerSignInListener, unregisterSignInListeners } from '../services/signin-listeners.js'
 import {
   declarePermission,
   forgetDeclaredPermissions,
@@ -1046,7 +1047,17 @@ export function registrationMembers(
         origin: entry.origin ?? (entry.user ? 'person' : 'machine')
       })
     },
-    auth: { authenticate, requireAuth, requireAdmin, isActiveAdmin },
+    auth: {
+      authenticate,
+      requireAuth,
+      requireAdmin,
+      isActiveAdmin,
+      // Single sign-on sign-ins, after the session is made (services/signin-listeners.ts).
+      onSignIn: (fn) => {
+        note('auth')
+        if (registerSignInListener(extId, fn)) own('signin_listeners', 'onSignIn')
+      }
+    },
     hooks: {
       before: (collection, action, fn) => {
         note('hooks')
@@ -2089,6 +2100,7 @@ async function loadExtension(
     void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(extId))
     unregisterChatMessageActions(extId)
     unregisterCommentListeners(extId)
+    unregisterSignInListeners(extId)
     unregisterPartnerReach(extId)
     unregisterInsightMetrics(extId)
     unregisterTrailLabels(extId)
@@ -2602,6 +2614,7 @@ export function removeExtension(id: string): boolean {
   void import('../services/chat-commands.js').then((m) => m.unregisterChatCommands(id))
   unregisterChatMessageActions(id)
   unregisterCommentListeners(id)
+  unregisterSignInListeners(id)
   unregisterMailboxListeners(id)
   unregisterExtensionTools(id)
   unregisterPartnerReach(id)
