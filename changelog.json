@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-08T22:56:18.745Z",
+  "generated_at": "2026-12-09T00:14:51.171Z",
   "releases": [
+    {
+      "version": "0.3.263",
+      "tag": "v0.3.263",
+      "date": "2026-12-08T19:14:31-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "resubmission",
+              "text": "\"what changed since you sent it back\" opens folded",
+              "hash": "3b60c17a4"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.262",
       "tag": "v0.3.262",
-      "date": "2026-12-08T17:55:58-05:00",
+      "date": "2026-12-08T17:56:18-05:00",
       "sections": [
         {
           "label": "Added",
