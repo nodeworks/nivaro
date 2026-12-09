@@ -240,8 +240,11 @@ export function ReadyToSendView({ onOpenRecord }: ReadyToSendViewProps) {
       ) : (
         <div className='grid items-start gap-5 lg:grid-cols-[260px_minmax(0,1fr)]'>
           {/* On a phone the rails would sit under every record; there a compact Partner /
-              Problem pair above the list does the same grouping. */}
-          <aside className='hidden space-y-5 lg:block' aria-label='Group the board'>
+              Problem pair above the list does the same grouping. No base display utility
+              beside a breakpoint one: a host's CSS loads after ours, and its plain
+              `hidden` / `grid` beat our `lg:` variants (efp-new hid the rails and pushed
+              the records into the 260px rail column). */}
+          <aside className='space-y-5 max-lg:hidden' aria-label='Group the board'>
             <RailSection title='Partner'>
               <RailButton
                 on={!partner}
@@ -292,35 +295,37 @@ export function ReadyToSendView({ onOpenRecord }: ReadyToSendViewProps) {
           </aside>
 
           <section className='min-w-0 space-y-3' aria-label='Records'>
-            <div className='grid grid-cols-2 gap-2 lg:hidden' data-ic-ready-phone-groups>
-              <SimpleSelect
-                ariaLabel='Partner'
-                value={partner ?? ''}
-                onChange={(v) => setPartner(v || null)}
-                className='h-9 min-w-0 text-[12.5px]'
-                options={[
-                  { value: '', label: `All partners (${totals.records})` },
-                  ...(data.partners ?? []).map((p) => ({
-                    value: p.partner,
-                    label: `${p.partner} (${p.records})`
-                  }))
-                ]}
-              />
-              <SimpleSelect
-                ariaLabel='Problem'
-                value={problem ?? ''}
-                onChange={(v) => setProblem(v || null)}
-                className='h-9 min-w-0 text-[12.5px]'
-                // Inside the phone screen: long problem names wrap so the "(13)" count shows.
-                contentClassName='max-w-[calc(100vw-2rem)] [&_[role=option]]:whitespace-normal'
-                options={[
-                  { value: '', label: 'All problems' },
-                  ...(data.problems ?? []).map((g) => ({
-                    value: g.key,
-                    label: `${g.label} (${g.records})`
-                  }))
-                ]}
-              />
+            <div className='lg:hidden' data-ic-ready-phone-groups>
+              <div className='grid grid-cols-2 gap-2'>
+                <SimpleSelect
+                  ariaLabel='Partner'
+                  value={partner ?? ''}
+                  onChange={(v) => setPartner(v || null)}
+                  className='h-9 min-w-0 text-[12.5px]'
+                  options={[
+                    { value: '', label: `All partners (${totals.records})` },
+                    ...(data.partners ?? []).map((p) => ({
+                      value: p.partner,
+                      label: `${p.partner} (${p.records})`
+                    }))
+                  ]}
+                />
+                <SimpleSelect
+                  ariaLabel='Problem'
+                  value={problem ?? ''}
+                  onChange={(v) => setProblem(v || null)}
+                  className='h-9 min-w-0 text-[12.5px]'
+                  // Inside the phone screen: long problem names wrap so the "(13)" count shows.
+                  contentClassName='max-w-[calc(100vw-2rem)] [&_[role=option]]:whitespace-normal'
+                  options={[
+                    { value: '', label: 'All problems' },
+                    ...(data.problems ?? []).map((g) => ({
+                      value: g.key,
+                      label: `${g.label} (${g.records})`
+                    }))
+                  ]}
+                />
+              </div>
             </div>
             <div className='flex flex-wrap items-center gap-2'>
               <Segment<SeverityFilter>
