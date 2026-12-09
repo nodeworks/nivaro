@@ -509,8 +509,8 @@ export async function partnerHostLateGate(req: FastifyRequest, reply: FastifyRep
     // The host set is a synchronous peek at the already-cached partner config (no per-request
     // database read); it survives a transient database blip, since a failed config read never
     // clears the cache and any partner-host change forgets it. When nothing is cached yet (a cold
-    // process) the config is read once. This gate FAILS CLOSED: a host that could not be judged —
-    // the one-time read failed — is refused, never served the internal app on a database error.
+    // process) the config is read once: a confirmed active partner host is refused, any other host
+    // is internal.
     try {
       const { partnerActiveHostsSync, partnerActiveHosts } = await import('./partner/config.js')
       const active = partnerActiveHostsSync() ?? (await partnerActiveHosts())
@@ -519,9 +519,13 @@ export async function partnerHostLateGate(req: FastifyRequest, reply: FastifyRep
         return notFound(reply)
       }
     } catch {
-      // Could not judge the host (cold cache + a failed config read): fail closed.
-      req.partnerHost = strictEntry(pending.plain)
-      return notFound(reply)
+      // Cold process whose one config read errored: the Host could not be confirmed a partner
+      // host, so serve it internally (the pre-F1 behaviour) rather than refusing. Refusing here
+      // would 404 EVERY self-hosted no-proof request — any Host, internal included — during a
+      // partner-config database blip on a cold process, a self-inflicted outage of the internal
+      // app. A warm cache never reaches this (the sync peek serves the last good set), and a
+      // configured partner host normally carries the edge's proof, so the no-proof path is the
+      // anomaly; falls through to internal.
     }
     return
   }

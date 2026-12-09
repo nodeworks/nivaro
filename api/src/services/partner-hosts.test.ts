@@ -28,30 +28,30 @@ vi.mock('./partner/config.js', () => {
     return out
   }
   return {
-  partnerConfig: async () => {
-    pc.calls++
-    pc.order.push('config')
-    if (pc.throws) throw new Error('database unavailable')
-    return {
-      workspaces: new Map([...pc.workspaces].map((id) => [id, { workspaceId: id }])),
-      hosts: pc.hosts,
-      views: new Map()
+    partnerConfig: async () => {
+      pc.calls++
+      pc.order.push('config')
+      if (pc.throws) throw new Error('database unavailable')
+      return {
+        workspaces: new Map([...pc.workspaces].map((id) => [id, { workspaceId: id }])),
+        hosts: pc.hosts,
+        views: new Map()
+      }
+    },
+    // Sync peek: null = cache not warmed yet (the no-proof gate then reads once via
+    // partnerActiveHosts); otherwise the active partner hostnames. Never touches pc.calls.
+    partnerActiveHostsSync: () => (pc.coldPeek ? null : activeHostnames()),
+    // Async read: counts as a config read (pc.calls) and throws when the database is unavailable,
+    // so the gate must fail closed.
+    partnerActiveHosts: async () => {
+      pc.calls++
+      pc.order.push('config')
+      if (pc.throws) throw new Error('database unavailable')
+      return activeHostnames()
+    },
+    forgetPartnerConfig: () => {
+      pc.forgets++
     }
-  },
-  // Sync peek: null = cache not warmed yet (the no-proof gate then reads once via
-  // partnerActiveHosts); otherwise the active partner hostnames. Never touches pc.calls.
-  partnerActiveHostsSync: () => (pc.coldPeek ? null : activeHostnames()),
-  // Async read: counts as a config read (pc.calls) and throws when the database is unavailable,
-  // so the gate must fail closed.
-  partnerActiveHosts: async () => {
-    pc.calls++
-    pc.order.push('config')
-    if (pc.throws) throw new Error('database unavailable')
-    return activeHostnames()
-  },
-  forgetPartnerConfig: () => {
-    pc.forgets++
-  }
   }
 })
 vi.mock('../db/index.js', () => ({
@@ -1292,17 +1292,19 @@ describe('partner hosts from the database (early + late gate)', () => {
     await f.close()
   })
 
-  it('self-hosted: a cold cache whose config read FAILS refuses (fail closed, no internal leak)', async () => {
+  it('self-hosted: a cold cache whose config read FAILS serves internally (no all-internal 404)', async () => {
     resetPartnerHostsForTest({})
     pc.coldPeek = true
     pc.throws = true
     const f = await dbApp()
-    // The host could not be judged (cold cache + database error): refuse, never internal.
-    for (const url of ['/api/items/x', '/api/auth/me', '/']) {
-      const res = await f.inject({ url, headers: { host: 'suppliers.example.test' } })
-      expect(res.statusCode, url).toBe(404)
-      expect(res.json(), url).toEqual({ error: 'Not found' })
-    }
+    // Cold process + database error: the Host cannot be confirmed a partner host, so it is served
+    // internally (pre-F1 behaviour) rather than refused. Refusing here would 404 every self-hosted
+    // no-proof request during a partner-config blip — a self-inflicted outage. A warm cache never
+    // reaches this path (the sync peek serves the last good set), and a real partner host carries
+    // the edge's proof.
+    const res = await f.inject({ url: '/api/items/x', headers: { host: 'suppliers.example.test' } })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ host: null, proofSeen: null, edgeSeen: null })
     await f.close()
   })
 
