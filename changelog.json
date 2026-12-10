@@ -1,10 +1,81 @@
 {
-  "generated_at": "2026-12-09T23:20:34.628Z",
+  "generated_at": "2026-12-10T00:21:12.812Z",
   "releases": [
+    {
+      "version": "0.3.269",
+      "tag": "v0.3.269",
+      "date": "2026-12-09T19:20:51-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "inactive-people",
+              "text": "sort by suspended date",
+              "hash": "f424aac77"
+            },
+            {
+              "section": "Added",
+              "scope": "owner-matrix",
+              "text": "copy a project's owner overrides from another project",
+              "hash": "0ad09228f"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "stall-watchdog",
+              "text": "background jobs alone are not someone waiting",
+              "hash": "32d3bfc5e"
+            },
+            {
+              "section": "Fixed",
+              "scope": "owner-matrix",
+              "text": "owner copy writes stored group ids, keeps priority, locks",
+              "hash": "ce65726b3"
+            },
+            {
+              "section": "Fixed",
+              "scope": "stall-watchdog",
+              "text": "re-judge quiet helper stalls, count the tick before a main-loop stall",
+              "hash": "0729e4fda"
+            },
+            {
+              "section": "Fixed",
+              "scope": "stall-watchdog",
+              "text": "do not open an issue for a stall nobody waited on",
+              "hash": "442343aa1"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "regenerate the docs for owner copy's Left alone verdict",
+              "hash": "b81b7f3d6"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "regenerate the docs index for owner copy and suspended-date sort",
+              "hash": "2e901f01a"
+            }
+          ]
+        }
+      ],
+      "count": 8
+    },
     {
       "version": "0.3.268",
       "tag": "v0.3.268",
-      "date": "2026-12-09T18:19:58-05:00",
+      "date": "2026-12-09T18:20:34-05:00",
       "sections": [
         {
           "label": "Added",
