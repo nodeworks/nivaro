@@ -20,8 +20,9 @@ import { stableIssueKey, trackError } from './error-tracking.js'
  *
  * Reported while still stuck where it can be (helper threads, connections); the main loop can
  * only be measured once it runs again. At most one report per kind per minute per process.
- * A quiet main-loop / helper-thread stall under 10 s (no request in flight, no background work,
- * pool not queued) opens no issue — nobody waited — and is only logged (EFP prod issue 1224).
+ * A quiet main-loop / helper-thread stall under 10 s (no request in flight, pool not queued —
+ * background jobs alone do not count) opens no issue — nobody waited — and is only logged (EFP
+ * prod issue 1224; a cron's own file work, e.g. file-cleanup, is the usual cause).
  * Off with STALL_WATCHDOG=off.
  *
  * Each report also names the background work running on the process (scheduled jobs, import
@@ -163,11 +164,10 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
     const jobs = safe(() => deps.jobs?.(), undefined)
     const inflight = safe(() => deps.inflight(), [])
     const pool = safe(() => deps.pool(), null)
-    const busy =
-      inflight.length > 0 ||
-      (jobs?.total ?? 0) > 0 ||
-      (jobs?.list.length ?? 0) > 0 ||
-      (pool?.pending ?? 0) > 0
+    // Someone waited = a request in flight or one queued for a connection. Background work alone
+    // does not count: a cron's own file work is usually what backed the threads up, and nobody
+    // waits on it (EFP prod: "running: cron file-cleanup", 0 people). It is still named in the log.
+    const busy = inflight.length > 0 || (pool?.pending ?? 0) > 0
     return { jobs, inflight, pool, busy }
   }
   let prevBusy = false
@@ -181,7 +181,19 @@ export function createWatchdog(deps: WatchdogDeps, host = hostname()) {
       kind !== 'connections' && ms < QUIET_MAX_MS && !busy && !(kind === 'main-loop' && prevBusy)
     // A skipped quiet stall does not use up the minute: a real one right after still reports.
     if (quiet) {
-      if (logQuiet) safe(() => deps.quiet?.({ kind, ms, host, inflight, pool }), undefined)
+      if (logQuiet)
+        safe(
+          () =>
+            deps.quiet?.({
+              kind,
+              ms,
+              host,
+              inflight,
+              pool,
+              ...(jobs ? { jobs: jobs.list, jobs_total: jobs.total } : {})
+            }),
+          undefined
+        )
       return false
     }
     lastReport.set(kind, now)

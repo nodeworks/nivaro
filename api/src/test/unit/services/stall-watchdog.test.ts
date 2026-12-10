@@ -230,19 +230,20 @@ describe('stall watchdog on a process with no requests (the cron worker)', () =>
     )
     t = 1000
     dog.tick()
-    t = 4400 // the 1 s tick fired 2.4 s late
+    // Background work alone is no one waiting (a short stall would only be logged): 10.4 s reports.
+    t = 12_400 // the 1 s tick fired 10.4 s late
     dog.tick()
     const r = reports.find((x) => x.kind === 'main-loop')!
-    expect(r.ms).toBe(2400)
+    expect(r.ms).toBe(10_400)
     expect(r.jobs_total).toBe(31)
     expect(r.heap_mb).toBe(812)
-    expect(gcCalls[0]).toEqual([1000, 4400])
+    expect(gcCalls[0]).toEqual([1000, 12_400])
     expect(stallMessage(r)).toBe(
-      'Process stalled 2.4s (main loop blocked) on 615837c2558b — running: cron file-cleanup, cron report-studio-alerts, cron ops-monitors, cron outbox-worker, cron ooo-schedule +26 more — garbage collection 1.9s of it'
+      'Process stalled 10.4s (main loop blocked) on 615837c2558b — running: cron file-cleanup, cron report-studio-alerts, cron ops-monitors, cron outbox-worker, cron ooo-schedule +26 more — garbage collection 1.9s of it'
     )
     // The issue log still reads it into its sentence.
     expect(readableIssue({ title: `[server] process-stall: ${stallMessage(r)}` })?.title).toBe(
-      'A server process froze for 2.4 s (main loop blocked)'
+      'A server process froze for 10.4 s (main loop blocked)'
     )
   })
 
@@ -267,5 +268,29 @@ describe('stall watchdog on a process with no requests (the cron worker)', () =>
       { at: 9000, ms: 999 }
     ]
     expect(gcWithin(ring, 1000, 3000)).toEqual({ count: 2, total_ms: 1200, longest_ms: 900 })
+  })
+})
+
+describe('stall watchdog — background work alone is nobody waiting', () => {
+  it('logs (no issue) a short helper stall while only a cron runs, naming the cron', () => {
+    let t = 0
+    const reports: StallReport[] = []
+    const quiet: StallReport[] = []
+    const dog = createWatchdog(
+      {
+        now: () => t,
+        probe: () => new Promise(() => {}),
+        inflight: () => [],
+        pool: () => ({ used: 0, pending: 0, max: 40 }),
+        report: (r) => reports.push(r),
+        quiet: (r) => quiet.push(r),
+        jobs: () => ({ list: [{ kind: 'cron', label: 'file-cleanup', age_ms: 6295 }], total: 1 })
+      },
+      '9ea363f10667'
+    )
+    for (t = 0; t <= 3000; t += 1000) dog.tick()
+    expect(reports).toHaveLength(0)
+    expect(quiet).toHaveLength(1)
+    expect(quiet[0].jobs?.[0]?.label).toBe('file-cleanup')
   })
 })
