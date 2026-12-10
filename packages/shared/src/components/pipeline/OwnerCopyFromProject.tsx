@@ -233,6 +233,10 @@ const ACTION_TEXT: Record<CopyAction, { text: string; cls: string }> = {
   same: {
     text: 'Already same',
     cls: 'bg-slate-100 text-slate-500 dark:bg-muted dark:text-muted-foreground'
+  },
+  multiple: {
+    text: 'Left alone',
+    cls: 'bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300'
   }
 }
 
@@ -280,7 +284,9 @@ export function CopyStageBar({
     c.create && `${plural(c.create, 'new override')}`,
     c.replace && `${plural(c.replace, 'override')} replaced`,
     c.skip && `${plural(c.skip, 'cell')} kept as ${plan.to} has them`,
-    c.same && `${plural(c.same, 'cell')} already the same`
+    c.same && `${plural(c.same, 'cell')} already the same`,
+    c.multiple &&
+      `${plural(c.multiple, 'cell')} left alone (more than one override there — change by hand)`
   ].filter(Boolean)
 
   return (
@@ -360,7 +366,8 @@ export function CopyStageBar({
             <tbody>
               {items.map((it: CopyPlanItem) => {
                 const a = ACTION_TEXT[it.action]
-                const quiet = it.action === 'skip' || it.action === 'same'
+                const quiet =
+                  it.action === 'skip' || it.action === 'same' || it.action === 'multiple'
                 return (
                   <tr
                     key={`${it.source_group_id}`}
@@ -379,9 +386,19 @@ export function CopyStageBar({
                     </td>
                     <td className='px-2 py-1.5 text-slate-500 dark:text-muted-foreground'>
                       {it.target_group_id ? owners(plan, it.current_users, it.current_teams) : '—'}
+                      {it.action === 'multiple' && (it.target_groups ?? 0) > 1 && (
+                        <span className='block text-[11px] text-rose-700 dark:text-rose-300'>
+                          + {plural((it.target_groups ?? 0) - 1, 'more override')} for these values
+                        </span>
+                      )}
                     </td>
                     <td className='px-4 py-1.5 text-right'>
                       <span
+                        data-tip={
+                          it.action === 'multiple'
+                            ? `${plan.to} has more than one override for this cell, so the copy leaves it alone. Change it by hand.`
+                            : undefined
+                        }
                         className={`inline-flex rounded px-1.5 py-px text-[10.5px] font-semibold ${a.cls}`}
                       >
                         {a.text}

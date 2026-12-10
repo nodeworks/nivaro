@@ -6,7 +6,7 @@ import type { PipelineOwnerGroupsMap, PipelineState, RecordFilter } from './type
 // it staged — a local copy of the saved matrix with the planned writes laid on
 // top — until Save (the same call bound to plan_hash) or Discard.
 
-export type CopyAction = 'create' | 'replace' | 'skip' | 'same'
+export type CopyAction = 'create' | 'replace' | 'skip' | 'same' | 'multiple'
 export type CopyMode = 'skip' | 'replace'
 
 export interface CopyPlanItem {
@@ -15,6 +15,8 @@ export interface CopyPlanItem {
   row_value: string | null
   source_group_id: string
   target_group_id: string | null
+  /** Target groups on this exact cell; more than 1 = 'multiple' (left alone). */
+  target_groups?: number
   filters: RecordFilter[]
   name: string | null
   sort: number
@@ -90,7 +92,8 @@ export function stagedCellKey(stateId: string, rowValue: string | null): string 
 
 /**
  * The saved matrix with the plan's writes laid on top: a 'create' adds a group, a 'replace'
- * gives the target group the source owners. 'skip' and 'same' change nothing. Returns the
+ * gives the target group the source owners (it keeps its own priority). 'skip', 'same' and
+ * 'multiple' change nothing. Returns the
  * map and which cells change (for the matrix to mark them).
  */
 export function stagedGroupsMap(
@@ -154,7 +157,6 @@ export function stagedGroupsMap(
     }
     const g = list.find((x) => up(x.id) === up(it.target_group_id))
     if (!g) return
-    g.priority = it.priority
     if (it.max_wip !== undefined) g.max_wip = it.max_wip
     g.users = users(it.users, g.id)
     g.teams = teams(it.teams)

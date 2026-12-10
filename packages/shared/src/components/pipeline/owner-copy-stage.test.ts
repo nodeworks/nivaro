@@ -110,7 +110,7 @@ const plan = {
     }
   ],
   duplicates: 0,
-  counts: { create: 1, replace: 1, skip: 1, same: 0, source_groups: 3 },
+  counts: { create: 1, replace: 1, skip: 1, same: 0, multiple: 0, source_groups: 3 },
   people: [{ id: 'U-ANN', first_name: 'Ann', last_name: 'Lee', email: 'a@x', inactive: false }],
   teams: [{ id: 3, name: 'Field crew', member_count: 4 }],
   states: [],
@@ -131,10 +131,10 @@ describe('owner copy stage', () => {
     expect(created?.filters?.[1].value).toBe('P-200')
     expect(created?.users.map((u) => u.first_name)).toEqual(['Ann'])
     expect(created?.teams?.[0]).toMatchObject({ id: 3, name: 'Field crew', member_count: 4 })
-    // replace: the target group's owners swapped
+    // replace: the target group's owners swapped, its own priority kept
     const tgt = map['s-approve'].find((g) => g.id === 'tgt')
     expect(tgt?.users.map((u) => u.user)).toEqual(['U-ANN'])
-    expect(tgt?.priority).toBe(2)
+    expect(tgt?.priority).toBe(saved['s-approve'][0].priority)
     // the saved map is untouched
     expect(saved['s-review']).toHaveLength(2)
     expect(saved['s-approve'][0].users[0].user).toBe('u-cat')

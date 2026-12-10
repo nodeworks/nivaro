@@ -10,14 +10,17 @@ import { createHash } from 'node:crypto'
 // Where the target already has a group for the very same cell (same step and
 // the same filter set), the mode decides:
 //   skip    (default) — the target's own owners stay; nothing is written there.
-//   replace — the target group keeps its id and gets the source's owners,
-//             priority and WIP limit (people and teams not in the source are
-//             removed from THAT group only).
-// A cell whose owners already match is 'same' in either mode. The source is never
-// touched, and target overrides the source has no cell for are left alone.
+//   replace — the target group keeps its id AND its own priority (so it still wins
+//             its cell) and gets the source's people, teams and WIP limit (people
+//             and teams not in the source are removed from THAT group only).
+// A cell whose owners already match is 'same' in either mode. A target cell with
+// more than one group for that exact filter set is 'multiple': which of them
+// should change is a person's call, so the copy leaves it alone and says so. The
+// source is never touched, and target overrides the source has no cell for are
+// left alone.
 
 export type CopyMode = 'skip' | 'replace'
-export type CopyAction = 'create' | 'replace' | 'skip' | 'same'
+export type CopyAction = 'create' | 'replace' | 'skip' | 'same' | 'multiple'
 
 export interface CopyFilter {
   field: string
@@ -47,16 +50,19 @@ export interface CopyItem {
   /** The row-axis value of the cell (null when the group has no row filter). */
   row_value: string | null
   source_group_id: string
-  /** The group a replace/skip/same item meets on the target. */
+  /** The group a replace/skip/same item meets on the target (the winner for 'multiple'). */
   target_group_id: string | null
+  /** How many target groups share this exact cell (more than 1 = 'multiple'). */
+  target_groups: number
   filters: CopyFilter[]
   name: string | null
   sort: number
+  /** The priority the cell's group has after the copy (a replace keeps the target's own). */
   priority: number
   max_wip?: number | null
   users: string[]
   teams: number[]
-  /** What the target cell holds now (replace / skip / same). */
+  /** What the target cell holds now (replace / skip / same / multiple: its winner). */
   current_users: string[]
   current_teams: number[]
   current_priority: number | null
@@ -127,12 +133,14 @@ function winnerFirst(a: CopyGroup, b: CopyGroup): number {
 
 export function planOwnerCopy(groups: CopyGroup[], req: CopyRequest): CopyPlan {
   const { field, rowField, from, to, toIdValue, mode } = req
-  // The target's existing groups by cell (the winner first when a cell has two).
-  const targetByCell = new Map<string, CopyGroup>()
+  // The target's existing groups by cell, the winner first.
+  const targetByCell = new Map<string, CopyGroup[]>()
   for (const g of [...groups].sort(winnerFirst)) {
     if (!namesValue(g.filters, field, to)) continue
     const k = cellKey(g.state, g.filters)
-    if (!targetByCell.has(k)) targetByCell.set(k, g)
+    const list = targetByCell.get(k) ?? []
+    list.push(g)
+    targetByCell.set(k, list)
   }
 
   const sources = groups.filter((g) => namesValue(g.filters, field, from)).sort(winnerFirst)
@@ -149,15 +157,18 @@ export function planOwnerCopy(groups: CopyGroup[], req: CopyRequest): CopyPlan {
     planned.add(k)
     const users = sortedUp(g.users)
     const teams = sortedNum(g.teams)
-    const target = targetByCell.get(k) ?? null
+    const targets = targetByCell.get(k) ?? []
+    const target = targets[0] ?? null
     const currentUsers = target ? sortedUp(target.users) : []
     const currentTeams = target ? sortedNum(target.teams) : []
     let action: CopyAction = 'create'
-    if (target) {
+    if (targets.length > 1) action = 'multiple'
+    else if (target) {
+      // The target group's own priority is never copied over (it must keep winning its cell),
+      // so it is no part of "the same owners".
       const unchanged =
         sameSet(users, currentUsers) &&
         sameSet(teams, currentTeams) &&
-        target.priority === g.priority &&
         (g.max_wip === undefined || (target.max_wip ?? null) === (g.max_wip ?? null))
       action = unchanged ? 'same' : mode === 'replace' ? 'replace' : 'skip'
     }
@@ -170,10 +181,11 @@ export function planOwnerCopy(groups: CopyGroup[], req: CopyRequest): CopyPlan {
       row_value: rowFilter ? String(rowFilter.value ?? '') : null,
       source_group_id: up(g.id),
       target_group_id: target ? up(target.id) : null,
+      target_groups: targets.length,
       filters,
       name: g.name,
       sort: g.sort,
-      priority: g.priority,
+      priority: target ? target.priority : g.priority,
       ...(g.max_wip !== undefined ? { max_wip: g.max_wip } : {}),
       users,
       teams,
@@ -182,7 +194,14 @@ export function planOwnerCopy(groups: CopyGroup[], req: CopyRequest): CopyPlan {
       current_priority: target ? target.priority : null
     })
   }
-  const counts = { create: 0, replace: 0, skip: 0, same: 0, source_groups: sources.length }
+  const counts = {
+    create: 0,
+    replace: 0,
+    skip: 0,
+    same: 0,
+    multiple: 0,
+    source_groups: sources.length
+  }
   for (const it of items) counts[it.action]++
   return { items, duplicates, counts }
 }

@@ -1760,13 +1760,16 @@ const COPY_CELL_CLASS: Record<CopyAction, string> = {
   replace:
     '!bg-amber-50 ring-1 ring-inset ring-amber-400/70 dark:!bg-amber-500/10 dark:ring-amber-400/40',
   skip: '',
-  same: ''
+  same: '',
+  multiple:
+    '!bg-rose-50 ring-1 ring-inset ring-rose-400/70 dark:!bg-rose-500/10 dark:ring-rose-400/40'
 }
 const COPY_CELL_TIP: Record<CopyAction, string> = {
   create: 'Copied: a new override for this cell',
   replace: 'Copied: replaces the owners this cell has now',
   skip: 'Kept: this cell already has its own owners',
-  same: 'Already the same owners'
+  same: 'Already the same owners',
+  multiple: 'Left alone: this cell has more than one override for these values — change it by hand'
 }
 
 /** Owner-matrix impact hint (#87): "this cell governs N live records" —

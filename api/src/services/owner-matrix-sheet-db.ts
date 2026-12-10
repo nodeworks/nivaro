@@ -351,6 +351,15 @@ export async function applyOwnerSheetOps(
     const live = await readOwnerMatrix(templateId, trx)
     if (snapshotHash(JSON.stringify(live)) !== matrixHash) throw new OwnerSheetStaleError()
 
+    // Plan group ids come from the matrix snapshot, which upper-cases them; MySQL/MariaDB/SQLite
+    // keep the case a row was written with and the owner resolver matches group ids exactly in
+    // JS. A member/team row written for an existing group names the id its group row stores.
+    const storedGroups = (await trx('nivaro_pipeline_owner_groups')
+      .where({ template: templateId })
+      .select('id')) as Array<{ id: string }>
+    const storedId = new Map(storedGroups.map((r) => [String(r.id).toUpperCase(), String(r.id)]))
+    const groupId = (id: string) => storedId.get(String(id).toUpperCase()) ?? id
+
     for (const chunk of chunkArray(ops.deletes, 500)) {
       result.people_removed += await trx('nivaro_pipeline_owner_group_users')
         .whereIn('group', chunk)
@@ -388,7 +397,8 @@ export async function applyOwnerSheetOps(
       result.groups_added += chunk.length
     }
 
-    for (const u of ops.updates) {
+    for (const op of ops.updates) {
+      const u = { ...op, id: groupId(op.id) }
       const set: Record<string, unknown> = {}
       if (u.set.state !== undefined) set.state = u.set.state
       if (u.set.name !== undefined) set.name = u.set.name

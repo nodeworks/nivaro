@@ -61,7 +61,14 @@ describe('planOwnerCopy', () => {
       g('other', S1, 'East', 'P-300', ['u-zed'])
     ]
     const plan = planOwnerCopy(groups, req())
-    expect(plan.counts).toMatchObject({ create: 2, replace: 0, skip: 0, same: 0, source_groups: 2 })
+    expect(plan.counts).toMatchObject({
+      create: 2,
+      replace: 0,
+      skip: 0,
+      same: 0,
+      multiple: 0,
+      source_groups: 2
+    })
     const east = plan.items.find((i) => i.row_value === 'East')
     expect(east).toMatchObject({
       action: 'create',
@@ -105,19 +112,49 @@ describe('planOwnerCopy', () => {
     expect(copyPlanEmpty(plan)).toBe(true)
   })
 
-  it('replace: the target group gets the source owners', () => {
+  it('replace: the target group gets the source owners and keeps its own priority', () => {
     const groups = [
       g('src', S1, 'East', 'P-100', ['u-ann'], { priority: 1 }),
-      g('tgt', S1, 'East', 'P-200', ['u-cat'])
+      g('tgt', S1, 'East', 'P-200', ['u-cat'], { priority: 6 })
     ]
     const plan = planOwnerCopy(groups, req({ mode: 'replace' }))
     expect(plan.items[0]).toMatchObject({
       action: 'replace',
       target_group_id: 'TGT',
-      current_priority: 0,
-      priority: 1
+      target_groups: 1,
+      users: ['U-ANN'],
+      current_priority: 6,
+      priority: 6
     })
     expect(plan.counts.replace).toBe(1)
+  })
+
+  it('a different priority alone is no change: same owners = same', () => {
+    const groups = [
+      g('src', S1, 'East', 'P-100', ['u-ann'], { priority: 1 }),
+      g('tgt', S1, 'East', 'P-200', ['u-ann'], { priority: 6 })
+    ]
+    const plan = planOwnerCopy(groups, req({ mode: 'replace' }))
+    expect(plan.items[0].action).toBe('same')
+    expect(copyPlanEmpty(plan)).toBe(true)
+  })
+
+  it('a target cell with two groups for the same filters: multiple, left alone in either mode', () => {
+    const groups = [
+      g('src', S1, 'East', 'P-100', ['u-ann']),
+      g('tgt-a', S1, 'East', 'P-200', ['u-ann'], { priority: 2 }),
+      g('tgt-b', S1, 'East', 'P-200', ['u-cat'], { priority: 1 })
+    ]
+    for (const mode of ['skip', 'replace'] as const) {
+      const plan = planOwnerCopy(groups, req({ mode }))
+      expect(plan.items[0]).toMatchObject({
+        action: 'multiple',
+        target_group_id: 'TGT-B',
+        target_groups: 2
+      })
+      expect(plan.counts.multiple).toBe(1)
+      expect(copyPlanEmpty(plan)).toBe(true)
+    }
   })
 
   it('same owners on the target = nothing to do, in either mode', () => {

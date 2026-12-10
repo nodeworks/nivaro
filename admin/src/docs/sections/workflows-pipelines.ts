@@ -585,7 +585,8 @@ POST /api/pipelines/:id/owner-matrix/sheet/apply?hash=<plan_hash>   the same fil
       type: 'ul',
       items: [
         'Every override of the source project is copied, in every row and step: the same filters with the project swapped, the same priority, WIP limit, people and teams. Base groups and the source project are never changed.',
-        'Where the new project already overrides the very same cell (same step and filters), "Keep them" (the default) leaves that cell exactly as it is; "Replace them" gives it the copied owners and removes its own people and teams from that cell only. A cell whose owners already match is left alone either way. Overrides the new project has that the source has no cell for are never touched.',
+        'Where the new project already overrides the very same cell (same step and filters), "Keep them" (the default) leaves that cell exactly as it is; "Replace them" gives it the copied people, teams and WIP limit and removes its own people and teams from that cell only — the override keeps its own priority, so it still wins its cell. A cell whose owners already match is left alone either way. Overrides the new project has that the source has no cell for are never touched.',
+        'A cell where the new project has more than one override for the very same filters is left alone in either mode and marked red ("Left alone"): which of them should change is your call, so change it by hand.',
         'While a copy is staged the matrix is read-only; picking another project in the filter drops the stage.',
         'Save stores an owner matrix version first (restore it to undo) and writes the whole copy in one transaction. If anyone changed the matrix since the review, Save refuses and shows the copy again against the matrix as it is now.'
       ]
@@ -595,7 +596,7 @@ POST /api/pipelines/:id/owner-matrix/sheet/apply?hash=<plan_hash>   the same fil
       code: `POST /api/pipelines/:id/owner-groups/copy-project      (admin)
 { "field": "project.number", "from": "P-100", "to": "P-200", "to_id_value": 812,
   "mode": "skip" | "replace", "dry_run": true }
-→ { data: { items: [{ action: create|replace|skip|same, state, row_value, users, teams,
+→ { data: { items: [{ action: create|replace|skip|same|multiple, state, row_value, users, teams,
               current_users, current_teams, … }], counts, people, teams, states, plan_hash, nothing_to_do } }
 dry_run: false + plan_hash → { data: { applied, version, groups_added, groups_replaced, … } }
      → 409 OWNER_COPY_STALE (matrix changed; data = fresh plan) · 400 SAME_PROJECT / BAD_FIELD / NO_PREVIEW`

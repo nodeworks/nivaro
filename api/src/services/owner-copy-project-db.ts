@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Knex } from 'knex'
 import { db } from '../db/index.js'
+import { sqlDialect } from '../db/sql-dialect.js'
 import { chunkArray, selectInChunks } from './db-batch.js'
 import type { CopyFilter, CopyGroup, CopyPlan } from './owner-copy-plan.js'
 import { readOwnerMatrix, snapshotHash } from './owner-matrix-versions.js'
@@ -139,6 +140,26 @@ export async function namesForPlan(
   return { people, teams }
 }
 
+/**
+ * Lock the pipeline's template row for the rest of the transaction, so two copies saved at
+ * once run one after the other: the second re-reads the matrix after the first committed and
+ * fails its hash check instead of inserting the same groups again. SQL Server: UPDLOCK +
+ * HOLDLOCK; Postgres / MySQL / MariaDB: FOR UPDATE; SQLite has one writer at a time and
+ * refuses FOR UPDATE, so it takes none.
+ */
+export async function lockTemplateRow(trx: Knex.Transaction, templateId: string): Promise<void> {
+  const dialect = sqlDialect(trx)
+  if (dialect === 'sqlite') return
+  if (dialect === 'mssql') {
+    await trx.raw(
+      'SELECT id FROM nivaro_workflow_templates WITH (UPDLOCK, HOLDLOCK) WHERE id = ?',
+      [templateId]
+    )
+    return
+  }
+  await trx('nivaro_workflow_templates').where({ id: templateId }).forUpdate().first('id')
+}
+
 export class OwnerCopyStaleError extends Error {
   constructor() {
     super('The owner matrix changed since this preview')
@@ -154,6 +175,8 @@ export interface OwnerCopyApplyResult {
   teams_removed: number
   /** New group id per source group id. */
   inserted: Array<{ source: string; id: string }>
+  /** Stored id of the target group each replace changed, per source group id. */
+  replaced: Array<{ source: string; id: string }>
 }
 
 /**
@@ -176,11 +199,23 @@ export async function applyOwnerCopy(
     people_removed: 0,
     teams_added: 0,
     teams_removed: 0,
-    inserted: []
+    inserted: [],
+    replaced: []
   }
   await knex.transaction(async (trx) => {
+    // Lock first, then re-read and compare: a concurrent save waits here and then sees the
+    // matrix this one wrote.
+    await lockTemplateRow(trx, templateId)
     const live = await readOwnerMatrix(templateId, trx)
     if (snapshotHash(JSON.stringify(live)) !== matrixHash) throw new OwnerCopyStaleError()
+
+    // The matrix snapshot upper-cases ids; MySQL/MariaDB/SQLite keep the case a row was written
+    // with and the owner resolver matches group ids exactly in JS. Every group id written is
+    // the one the group row stores.
+    const storedGroups = (await trx('nivaro_pipeline_owner_groups')
+      .where({ template: templateId })
+      .select('id')) as Array<{ id: string }>
+    const groupId = new Map(storedGroups.map((r) => [up(r.id), String(r.id)]))
 
     // Plans carry upper-case ids (the matrix snapshot's form): every id written is the one
     // the database stores. A person no longer there is not written.
@@ -212,15 +247,22 @@ export async function applyOwnerCopy(
         for (const user of users(it.users)) memberRows.push({ group: id, user })
         for (const team_id of it.teams) teamRows.push({ group: id, team_id })
       } else if (it.action === 'replace' && it.target_group_id) {
-        const gid = it.target_group_id
-        await trx('nivaro_pipeline_owner_groups')
-          .where({ id: gid, template: templateId })
-          .update({
-            priority: it.priority,
-            ...(it.max_wip !== undefined ? { max_wip: it.max_wip } : {})
-          })
-        const keepUsers = new Set(it.users)
-        const dropUsers = it.current_users.filter((u) => !keepUsers.has(u))
+        const gid = groupId.get(up(it.target_group_id))
+        // The hash check above proved the group is there; a missing one means the plan lied.
+        if (!gid) throw new OwnerCopyStaleError()
+        result.replaced.push({ source: it.source_group_id, id: gid })
+        // The group keeps its own priority (it must keep winning its cell): only the WIP limit
+        // and the owners are the source's.
+        if (it.max_wip !== undefined)
+          await trx('nivaro_pipeline_owner_groups')
+            .where({ id: gid, template: templateId })
+            .update({ max_wip: it.max_wip })
+        // Current links as stored (ids in their stored case), so the deletes name them exactly.
+        const linked = (await trx('nivaro_pipeline_owner_group_users')
+          .where({ group: gid })
+          .select('user')) as Array<{ user: string }>
+        const keepUsers = new Set(it.users.map(up))
+        const dropUsers = linked.map((r) => String(r.user)).filter((u) => !keepUsers.has(up(u)))
         for (const chunk of chunkArray(dropUsers, 500))
           result.people_removed += await trx('nivaro_pipeline_owner_group_users')
             .where({ group: gid })
@@ -233,7 +275,7 @@ export async function applyOwnerCopy(
             .where({ group: gid })
             .whereIn('team_id', chunk)
             .delete()
-        const hasUser = new Set(it.current_users.map(up))
+        const hasUser = new Set(linked.map((r) => up(r.user)))
         for (const user of users(it.users))
           if (!hasUser.has(up(user))) memberRows.push({ group: gid, user })
         const hasTeam = new Set(it.current_teams)

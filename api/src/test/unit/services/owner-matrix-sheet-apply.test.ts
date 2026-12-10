@@ -107,6 +107,51 @@ describe('applyOwnerSheetOps', () => {
     expect(links(t.nivaro_pipeline_owner_group_teams)).toEqual([{ group: newId, team_id: 9 }])
   })
 
+  it("an update names the group id as stored (lower-case on MySQL/SQLite), not the plan's upper-case one", async () => {
+    const stored = 'aaaaaaaa-0000-4000-8000-000000000001'
+    const t = {
+      nivaro_pipeline_owner_groups: [
+        {
+          id: stored,
+          template: 'T',
+          state: 'S1',
+          name: null,
+          filters: null,
+          is_default: 0,
+          priority: 0
+        }
+      ],
+      nivaro_pipeline_owner_group_users: [{ group: stored, user: 'U1' }],
+      nivaro_pipeline_owner_group_teams: [] as Array<Record<string, unknown>>
+    }
+    await applyOwnerSheetOps(
+      'T',
+      HASH,
+      {
+        deletes: [],
+        inserts: [],
+        updates: [
+          {
+            id: stored.toUpperCase(),
+            set: { priority: 2 },
+            add_users: ['U3'],
+            remove_users: [],
+            add_teams: [4],
+            remove_teams: []
+          }
+        ]
+      },
+      knexWithTrx(t as never) as never
+    )
+    expect(t.nivaro_pipeline_owner_groups[0].priority).toBe(2)
+    const links = (rows: Array<Record<string, unknown>>) => rows.map(({ id: _id, ...rest }) => rest)
+    expect(links(t.nivaro_pipeline_owner_group_users)).toEqual([
+      { group: stored, user: 'U1' },
+      { group: stored, user: 'U3' }
+    ])
+    expect(links(t.nivaro_pipeline_owner_group_teams)).toEqual([{ group: stored, team_id: 4 }])
+  })
+
   it('stale: the matrix changed since the preview — throws and writes nothing', async () => {
     const t = tables()
     const before = JSON.stringify(t)

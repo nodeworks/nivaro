@@ -202,20 +202,19 @@ export async function ownerCopyProjectRoutes(app: FastifyInstance): Promise<void
       item: id,
       user: req.user?.id,
       req,
-      comment: `Copied owners from "${parsed.from}" to "${parsed.to}" (${parsed.mode}): ${c.create} override(s) added, ${c.replace} replaced, ${c.skip} kept as they were, ${c.same} already the same`
+      comment: `Copied owners from "${parsed.from}" to "${parsed.to}" (${parsed.mode}): ${c.create} override(s) added, ${c.replace} replaced, ${c.skip} kept as they were, ${c.same} already the same, ${c.multiple} left alone (more than one override in the cell)`
     })
     const stateLabel = new Map(ctx.states.map((s) => [s.id, s.label]))
+    // Activity names each group by the id its row stores (the plan's ids are upper-cased).
     const newId = new Map(result.inserted.map((x) => [x.source, x.id]))
+    const replacedId = new Map(result.replaced.map((x) => [x.source, x.id]))
     let logged = 0
     for (const it of writes) {
       if (logged++ >= MAX_ACTIVITY_ROWS) break
       await logActivity({
         action: it.action === 'create' ? 'create' : 'update',
         collection: 'nivaro_pipeline_owner_groups',
-        item:
-          it.action === 'create'
-            ? newId.get(it.source_group_id)
-            : (it.target_group_id ?? undefined),
+        item: (it.action === 'create' ? newId : replacedId).get(it.source_group_id),
         user: req.user?.id,
         req,
         comment: `copied from "${parsed.from}" · ${stateLabel.get(it.state) ?? it.state}${it.row_value ? ` · ${it.row_value}` : ''}`

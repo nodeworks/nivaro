@@ -108,7 +108,8 @@ vi.mock('../../../services/owner-copy-project-db.js', () => {
         people_removed: 0,
         teams_added: 0,
         teams_removed: 0,
-        inserted: [{ source: 'SRC1', id: 'NEW1' }]
+        inserted: [{ source: 'SRC1', id: 'NEW1' }],
+        replaced: []
       }
     })
   }
