@@ -13,6 +13,10 @@ import { getLabels } from '../services/queues.js'
  * a different question), counts rows holding this record's id in the FK, and
  * returns up to 5 sample rows with display labels per relation.
  *
+ * Many-to-many links count too (a purchase order's workflows, 2026-12-10: search showed the
+ * workflow, the PO page did not): the junction rows holding this record's id name the far
+ * records, which are then read AS THE CALLER like every other relation here.
+ *
  * nivaro_relations is a CLAIM, not truth — every per-relation query is
  * try/caught and a broken relation degrades to a skip, never a 500.
  */
@@ -24,6 +28,64 @@ const MAX_SAMPLES = 5
 interface RelRow {
   many_collection: string | null
   many_field: string | null
+}
+
+/** Most far-record ids one many-to-many link reads from its junction. */
+const MAX_JUNCTION_IDS = 1000
+
+export interface JunctionLink {
+  /** The junction table. */
+  junction: string
+  /** Its column holding THIS record's id. */
+  here: string
+  /** Its column holding the far record's id. */
+  there: string
+  /** The far collection. */
+  target: string
+  /** The far collection's alias field back to this one (what the panel says "via"). */
+  via: string
+}
+
+interface FullRelRow {
+  many_collection: string | null
+  many_field: string | null
+  one_collection: string | null
+  one_field: string | null
+  junction_field: string | null
+}
+
+/**
+ * Pure: the many-to-many links INTO `collection`, from the relation rows. A junction carries two
+ * legs, each naming the other in `junction_field`: the leg whose one_collection is `collection`
+ * holds this record's id; its partner names the far collection. Unsafe names, system tables and
+ * half-pairs are skipped. Exported for tests.
+ */
+export function junctionLinksInto(collection: string, rows: FullRelRow[]): JunctionLink[] {
+  const out: JunctionLink[] = []
+  const seen = new Set<string>()
+  for (const leg of rows) {
+    if (leg.one_collection !== collection || !leg.junction_field) continue
+    const junction = leg.many_collection
+    const here = leg.many_field
+    const there = leg.junction_field
+    if (!junction || !here) continue
+    const partner = rows.find(
+      (r) =>
+        r.many_collection === junction &&
+        r.many_field === there &&
+        r.junction_field === here &&
+        !!r.one_collection
+    )
+    if (!partner?.one_collection) continue
+    const target = partner.one_collection
+    if (![junction, here, there, target].every((n) => IDENT_RE.test(n))) continue
+    if (/^(nivaro|directus)_/i.test(target) || /^(nivaro|directus)_/i.test(junction)) continue
+    const key = `${junction}.${here}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ junction, here, there, target, via: partner.one_field || junction })
+  }
+  return out
 }
 
 export async function referencedByRoutes(app: FastifyInstance) {
@@ -67,6 +129,19 @@ export async function referencedByRoutes(app: FastifyInstance) {
         })
         .slice(0, MAX_RELATIONS)
 
+      const links = junctionLinksInto(
+        collection,
+        (await db('nivaro_relations')
+          .whereNotNull('junction_field')
+          .select(
+            'many_collection',
+            'many_field',
+            'one_collection',
+            'one_field',
+            'junction_field'
+          )) as FullRelRow[]
+      ).slice(0, MAX_RELATIONS)
+
       // Counts and samples resolve THROUGH readItems as the caller: a
       // referencing collection the user cannot read contributes nothing (its
       // existence is not disclosed), and RLS row filters + User Scopes bound
@@ -104,6 +179,60 @@ export async function referencedByRoutes(app: FastifyInstance) {
         count: number
         sample_ids: string[]
       }>
+
+      // Many-to-many: the junction names the far ids (pairs of ids only); the far records are
+      // read as the caller, so a far record the caller cannot open is neither counted nor shown.
+      // The junction itself is read raw (roles carry no policy on junction tables; the items
+      // service reads them the same way for a many-to-many field), so it is read only when the
+      // caller can open THIS record: then the links shown are what its own many-to-many field
+      // would show them.
+      const { readOne } = await import('../services/items.js')
+      const selfVisible =
+        links.length > 0 &&
+        !!(await readOne(
+          req.user!,
+          collection,
+          id,
+          req.workspaceId ?? undefined,
+          ['id'],
+          req
+        ).catch(() => null))
+      const viaJunction = (
+        await Promise.all(
+          (selfVisible ? links : []).map(async (l) => {
+            try {
+              if (!req.isAdmin && !(await can(req.user!, 'read', l.target))) return null
+              const farIds = (
+                (await db(l.junction)
+                  .where(l.here, id)
+                  .whereNotNull(l.there)
+                  .limit(MAX_JUNCTION_IDS)
+                  .pluck(l.there)) as Array<string | number>
+              ).map(String)
+              if (farIds.length === 0) return null
+              const page = await readItems(req.user!, l.target, {
+                filter: { id: { _in: [...new Set(farIds)] } },
+                fields: ['id'],
+                sort: ['-id'],
+                limit: MAX_SAMPLES
+              })
+              const count = Number(page.total ?? 0)
+              if (count === 0) return null
+              return {
+                collection: l.target,
+                field: l.via,
+                count,
+                sample_ids: (page.data as Array<{ id: string | number }>).map((r) => String(r.id))
+              }
+            } catch {
+              return null
+            }
+          })
+        )
+      ).filter(Boolean) as typeof resolved
+      // A far collection already listed through a plain link keeps both rows: they are
+      // different links ("via" says which).
+      resolved.push(...viaJunction)
 
       if (resolved.length === 0) return reply.send({ data: [] })
 

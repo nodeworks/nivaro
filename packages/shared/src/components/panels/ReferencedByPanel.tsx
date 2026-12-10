@@ -6,9 +6,10 @@ import { useStartsOpen } from '../../lib/use-starts-open'
 import { formatNumber } from '../../lib/utils'
 
 /**
- * Referenced by (#644) — which records point AT this one, per M2O relation:
+ * Referenced by (#644) — which records point AT this one, per M2O relation or
+ * many-to-many junction (a purchase order's workflows):
  * "12 workflows · via project" with up to 5 sample links. Server:
- * GET /referenced-by/:collection/:id (junctions + nivaro_* excluded, count
+ * GET /referenced-by/:collection/:id (nivaro_* excluded, count
  * desc, non-zero only). Renders nothing while there is nothing to show.
  */
 
