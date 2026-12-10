@@ -22,6 +22,10 @@ export interface PersonWeek {
     updated: number
     deleted: number
     moved: number
+    /** Records linked under a record this person moved (lines of a workflow), edited as part
+     *  of that move — e.g. the REQ ID a move asked for, typed once and stamped on every line.
+     *  Not counted in `updated`. */
+    filled_on_move: number
     completed: number
     sent_back: number
     approved: number
@@ -47,12 +51,13 @@ export interface PersonWeek {
   }>
 }
 
-type Ev = {
+export type Ev = {
   collection: string
   item: string
   kind:
     | 'created'
     | 'updated'
+    | 'filled'
     | 'deleted'
     | 'moved'
     | 'completed'
@@ -62,14 +67,105 @@ type Ev = {
     | 'comment'
   at: Date
   state?: string | null
+  /** The request (activity chain) the write was made in. */
+  chain?: string | null
 }
 
 const SYSTEM = /^(nivaro|directus)_/i
+
+/** An edit on a child counts as part of its parent's move from this long before the move… */
+export const MOVE_FILL_BEFORE_MS = 10 * 60_000
+/** …to this long after it. */
+export const MOVE_FILL_AFTER_MS = 2 * 60_000
+
+const MOVE_KINDS = new Set<Ev['kind']>(['moved', 'completed', 'sent back'])
+
+/**
+ * Pure: an edit on a record linked under a record the same person moved, made around that move,
+ * is part of the move (a move that asks for a value on every line, filled in once), not an edit
+ * of its own — and so is any edit made in the same request as one of their moves (`moveChains`,
+ * lower-case chain ids: a transition action that stamps lines). `parentsOf` maps `collection:item` of an edited record to the `collection:item`
+ * keys of its parents. Exported for tests.
+ */
+export function markMoveFills(
+  events: Ev[],
+  parentsOf: Map<string, string[]>,
+  moveChains: Set<string> = new Set()
+): Ev[] {
+  if (parentsOf.size === 0 && moveChains.size === 0) return events
+  const movesAt = new Map<string, number[]>()
+  for (const e of events) {
+    if (!MOVE_KINDS.has(e.kind)) continue
+    const k = `${e.collection}:${e.item}`
+    const list = movesAt.get(k) ?? []
+    list.push(e.at.getTime())
+    movesAt.set(k, list)
+  }
+  if (movesAt.size === 0 && moveChains.size === 0) return events
+  return events.map((e) => {
+    if (e.kind !== 'updated') return e
+    // Written by the move's own request (a transition action stamping lines).
+    if (e.chain && moveChains.has(e.chain)) return { ...e, kind: 'filled' as const }
+    const parents = parentsOf.get(`${e.collection}:${e.item}`)
+    if (!parents) return e
+    const t = e.at.getTime()
+    const near = parents.some((p) =>
+      (movesAt.get(p) ?? []).some(
+        (m) => t >= m - MOVE_FILL_BEFORE_MS && t <= m + MOVE_FILL_AFTER_MS
+      )
+    )
+    return near ? { ...e, kind: 'filled' as const } : e
+  })
+}
+
+/** Parents (through a plain many-to-one link) of the edited records whose parent collection had
+ *  a move — read by id, chunked. A link that cannot be read is skipped. */
+async function parentsOfEdited(events: Ev[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>()
+  const moved = new Set(events.filter((e) => MOVE_KINDS.has(e.kind)).map((e) => e.collection))
+  const edited = new Map<string, Set<string>>()
+  for (const e of events) {
+    if (e.kind !== 'updated') continue
+    const s = edited.get(e.collection) ?? new Set<string>()
+    s.add(e.item)
+    edited.set(e.collection, s)
+  }
+  if (moved.size === 0 || edited.size === 0) return out
+  const { getRelations } = await import('./collections.js')
+  const rels = (await getRelations().catch(() => [])).filter(
+    (r) =>
+      !r.junction_field &&
+      !!r.many_field &&
+      !!r.one_collection &&
+      edited.has(r.many_collection) &&
+      moved.has(r.one_collection)
+  )
+  if (rels.length === 0) return out
+  const { selectInChunks, whereInList } = await import('./db-batch.js')
+  for (const r of rels) {
+    const ids = [...(edited.get(r.many_collection) ?? [])]
+    const rows = (await selectInChunks(ids, 2000, (chunk) =>
+      whereInList(db(r.many_collection).select({ id: 'id', parent: r.many_field }), 'id', chunk)
+    ).catch(() => [])) as Array<{ id: unknown; parent: unknown }>
+    for (const row of rows) {
+      if (row.parent == null) continue
+      const k = `${r.many_collection}:${String(row.id)}`
+      const list = out.get(k) ?? []
+      list.push(`${r.one_collection}:${String(row.parent)}`)
+      out.set(k, list)
+    }
+  }
+  return out
+}
 const nameOf = (u: Record<string, unknown>) =>
   `${u.first_name ?? ''} ${u.last_name ?? ''}`.trim() || String(u.email ?? u.id)
 
-async function eventsOf(userId: string, since: Date, until: Date): Promise<Ev[]> {
-  const [acts, moves, decisions, comments] = await Promise.all([
+async function eventsOf(
+  userId: string,
+  since: Date,
+  until: Date
+): Promise<{ events: Ev[]; moveChains: Set<string> }> {
+  const [acts, moves, decisions, comments, moveRows] = await Promise.all([
     db('nivaro_activity')
       .where('user', userId)
       .where('timestamp', '>=', since)
@@ -78,7 +174,7 @@ async function eventsOf(userId: string, since: Date, until: Date): Promise<Ev[]>
       .whereNotNull('item')
       .orderBy('timestamp', 'desc')
       .limit(5000)
-      .select('action', 'collection', 'item', 'timestamp')
+      .select('action', 'collection', 'item', 'timestamp', 'chain_id')
       .catch(() => []) as Promise<Array<Record<string, unknown>>>,
     db('nivaro_workflow_history as h')
       .join('nivaro_workflow_instances as i', 'i.id', 'h.instance')
@@ -116,8 +212,36 @@ async function eventsOf(userId: string, since: Date, until: Date): Promise<Ev[]>
       .where('created_at', '<', until)
       .limit(2000)
       .select('collection', 'item', 'created_at')
+      .catch(() => []) as Promise<Array<Record<string, unknown>>>,
+    // The requests this person's moves ran in: a write in the same request is part of the move.
+    db('nivaro_activity')
+      .where('user', userId)
+      .where('timestamp', '>=', since)
+      .where('timestamp', '<', until)
+      .where('action', 'pipeline-transition')
+      .whereNotNull('chain_id')
+      .limit(5000)
+      .select('chain_id')
       .catch(() => []) as Promise<Array<Record<string, unknown>>>
   ])
+  // …and the requests of their edits that also moved something under another name (an automatic
+  // move a write of theirs set off, logged as the system).
+  const editChains = [
+    ...new Set(
+      acts.filter((a) => a.action === 'update' && a.chain_id != null).map((a) => String(a.chain_id))
+    )
+  ]
+  const { selectInChunks, whereInList } = await import('./db-batch.js')
+  const sharedMoves = (await selectInChunks(editChains, 2000, (chunk) =>
+    whereInList(
+      db('nivaro_activity')
+        .where('timestamp', '>=', since)
+        .where('action', 'pipeline-transition')
+        .select('chain_id'),
+      'chain_id',
+      chunk
+    )
+  ).catch(() => [])) as Array<Record<string, unknown>>
   const out: Ev[] = []
   for (const a of acts) {
     const kind = a.action === 'create' ? 'created' : a.action === 'delete' ? 'deleted' : 'updated'
@@ -125,7 +249,8 @@ async function eventsOf(userId: string, since: Date, until: Date): Promise<Ev[]>
       collection: String(a.collection),
       item: String(a.item),
       kind,
-      at: new Date(a.timestamp as Date)
+      at: new Date(a.timestamp as Date),
+      chain: a.chain_id == null ? null : String(a.chain_id).toLowerCase()
     })
   }
   for (const m of moves) {
@@ -156,7 +281,10 @@ async function eventsOf(userId: string, since: Date, until: Date): Promise<Ev[]>
       kind: 'comment',
       at: new Date(c.created_at as Date)
     })
-  return out.filter((e) => e.collection && !SYSTEM.test(e.collection) && e.item)
+  return {
+    events: out.filter((e) => e.collection && !SYSTEM.test(e.collection) && e.item),
+    moveChains: new Set([...moveRows, ...sharedMoves].map((m) => String(m.chain_id).toLowerCase()))
+  }
 }
 
 /**
@@ -177,6 +305,7 @@ export function shapeWeek(
     updated: distinct('updated'),
     deleted: distinct('deleted'),
     moved: count('moved') + count('completed') + count('sent back'),
+    filled_on_move: distinct('filled'),
     completed: count('completed'),
     sent_back: count('sent back'),
     approved: count('approved'),
@@ -187,6 +316,7 @@ export function shapeWeek(
   const cols = new Map<string, PersonWeek['by_collection'][number]>()
   const seen = new Map<string, Set<string>>()
   for (const e of events) {
+    if (e.kind === 'filled') continue
     let c = cols.get(e.collection)
     if (!c) {
       c = {
@@ -263,7 +393,7 @@ export async function buildPersonWeek(
   if (!person) return null
   const until = now
   const since = new Date(now.getTime() - days * 86_400_000)
-  const all = await eventsOf(String(person.id), since, until)
+  const { events: all, moveChains } = await eventsOf(String(person.id), since, until)
 
   // Only what the viewer may open — role, row filter and user scopes.
   const byCollection = new Map<string, Set<string>>()
@@ -280,8 +410,14 @@ export async function buildPersonWeek(
   const colReadable = new Map<string, boolean>()
   for (const c of byCollection.keys())
     colReadable.set(c, await can(viewer, 'read', c).catch(() => false))
-  const events = all.filter((e) =>
+  const visible = all.filter((e) =>
     e.kind === 'deleted' ? colReadable.get(e.collection) : readable.has(`${e.collection}:${e.item}`)
+  )
+  // Edits on lines filled in as part of a move are counted with the move, not as edits.
+  const events = markMoveFills(
+    visible,
+    await parentsOfEdited(visible).catch(() => new Map()),
+    moveChains
   )
 
   const imports = (await db('nivaro_import_jobs')
@@ -306,7 +442,8 @@ export async function buildPersonWeek(
     fullRead.set(c, (await getAllowedFields(viewer, 'read', c).catch(() => [])) === null)
   const labelIds = new Map<string, Set<string>>()
   for (const e of events) {
-    if (e.kind === 'deleted' || e.kind === 'updated' || e.kind === 'comment') continue
+    if (e.kind === 'deleted' || e.kind === 'updated' || e.kind === 'filled' || e.kind === 'comment')
+      continue
     if (!fullRead.get(e.collection)) continue
     const s = labelIds.get(e.collection) ?? new Set<string>()
     s.add(e.item)

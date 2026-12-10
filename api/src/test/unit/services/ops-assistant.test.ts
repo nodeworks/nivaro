@@ -36,7 +36,12 @@ import {
 import { executeOpsTool, OPS_REFUSAL, opsRoomVerdict } from '../../../services/ops-assistant.js'
 import { closingSummary, describeChange, parseState } from '../../../services/ops-incidents.js'
 import { routeFor, validateProposal } from '../../../services/ops-proposals.js'
-import { shapeWeek } from '../../../services/person-activity-summary.js'
+import {
+  MOVE_FILL_AFTER_MS,
+  MOVE_FILL_BEFORE_MS,
+  markMoveFills,
+  shapeWeek
+} from '../../../services/person-activity-summary.js'
 
 afterEach(() => vi.clearAllMocks())
 
@@ -504,6 +509,57 @@ describe('incident threads (#2016)', () => {
 
 describe("a person's week (#1968)", () => {
   const at = (h: number) => new Date(Date.UTC(2026, 9, 10, h))
+  it('counts lines filled in as part of a move with the move, not as edits', () => {
+    // Prod 2026-12-10: a move asked for the REQ ID; it was typed once and stamped on every line
+    // (one PATCH per line), so the card said "edited 1,190 records" for 132 moves.
+    const move = at(10)
+    const pre = (ms: number) => new Date(move.getTime() - ms)
+    const post = (ms: number) => new Date(move.getTime() + ms)
+    const events = markMoveFills(
+      [
+        { collection: 'workflows', item: '7', kind: 'moved', at: move, state: 'Waiting on PO' },
+        { collection: 'lines', item: '1', kind: 'updated', at: pre(2_000) },
+        { collection: 'lines', item: '2', kind: 'updated', at: pre(MOVE_FILL_BEFORE_MS) },
+        { collection: 'lines', item: '3', kind: 'updated', at: post(MOVE_FILL_AFTER_MS) },
+        // too early, another parent, no parent known, or the moved record itself: real edits
+        { collection: 'lines', item: '4', kind: 'updated', at: pre(MOVE_FILL_BEFORE_MS + 1) },
+        { collection: 'lines', item: '5', kind: 'updated', at: pre(1_000) },
+        { collection: 'lines', item: '6', kind: 'updated', at: pre(1_000) },
+        { collection: 'workflows', item: '7', kind: 'updated', at: pre(1_000) }
+      ],
+      new Map([
+        ['lines:1', ['workflows:7']],
+        ['lines:2', ['workflows:7']],
+        ['lines:3', ['workflows:7']],
+        ['lines:4', ['workflows:7']],
+        ['lines:5', ['workflows:8']]
+      ])
+    )
+    expect(events.filter((e) => e.kind === 'filled').map((e) => e.item)).toEqual(['1', '2', '3'])
+    const week = shapeWeek(events, {}, { lines: 'Lines', workflows: 'Workflows' }, 0)
+    expect(week.figures).toMatchObject({ moved: 1, filled_on_move: 3, updated: 4 })
+    expect(week.by_collection.find((c) => c.collection === 'lines')?.updated).toBe(3)
+  })
+
+  it('counts edits made in the same request as a move with the move', () => {
+    // An addendum move whose action stamps the workflow's lines: not linked to the addendum.
+    const events = markMoveFills(
+      [
+        { collection: 'lines', item: '1', kind: 'updated', at: at(1), chain: 'c1' },
+        { collection: 'lines', item: '2', kind: 'updated', at: at(1), chain: 'c2' },
+        { collection: 'lines', item: '3', kind: 'updated', at: at(1) }
+      ],
+      new Map(),
+      new Set(['c1'])
+    )
+    expect(events.map((e) => e.kind)).toEqual(['filled', 'updated', 'updated'])
+  })
+
+  it('leaves edits alone when nothing was moved', () => {
+    const events = [{ collection: 'lines', item: '1', kind: 'updated' as const, at: at(1) }]
+    expect(markMoveFills(events, new Map([['lines:1', ['workflows:7']]]))).toBe(events)
+  })
+
   it('counts distinct records, moves and approvals; highlights finished work first', () => {
     const week = shapeWeek(
       [

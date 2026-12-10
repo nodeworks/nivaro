@@ -21,6 +21,9 @@ interface PersonWeekData {
     updated: number
     deleted: number
     moved: number
+    /** Linked records (lines) edited as part of a move — not counted in `updated`. Missing on
+     *  older servers. */
+    filled_on_move?: number
     completed: number
     sent_back: number
     approved: number
@@ -111,7 +114,7 @@ export function PersonWeekCard({ profile: p }: { profile: PersonProfile }) {
             <div key={i} className='h-5 animate-pulse rounded bg-[hsl(var(--nvr-skeleton))]' />
           ))}
         </div>
-      ) : !data || (facts.length === 0 && f?.updated === 0) ? (
+      ) : !data || (facts.length === 0 && f?.updated === 0 && !f?.filled_on_move) ? (
         <EmptyLine>Nothing you can see from {first} in the last 7 days.</EmptyLine>
       ) : (
         <div className='space-y-3 text-[12.5px]'>
@@ -127,6 +130,11 @@ export function PersonWeekCard({ profile: p }: { profile: PersonProfile }) {
             {facts.length > 0
               ? facts.map(([n, label]) => `${n} ${label}`).join(' · ')
               : 'No records created or moved'}
+            {f?.filled_on_move
+              ? ` · filled in ${formatNumber(f.filled_on_move)} linked record${
+                  f.filled_on_move === 1 ? '' : 's'
+                } while moving`
+              : ''}
             {f && f.updated > 0
               ? ` · edited ${formatNumber(f.updated)} record${f.updated === 1 ? '' : 's'}`
               : ''}
