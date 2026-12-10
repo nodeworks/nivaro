@@ -489,10 +489,10 @@ function collectionError(c: unknown, at: string): string | null {
   return null
 }
 
-const EXPAND_KEYS = new Set(['collection', 'fields', 'expand'])
+const EXPAND_KEYS = new Set(['collection', 'fields', 'expand', 'match'])
 
 /**
- * An `expand` (`{ fk: { collection, fields, expand? } }`): every level passes the
+ * An `expand` (`{ fk: { collection, fields, expand?, match? } }`): every level passes the
  * system-collection guard, at most MAX_EXPAND_DEPTH levels (workflow-actions reads no deeper).
  */
 function expandErrors(raw: unknown, at: string, depth: number, errors: string[]): void {
@@ -521,6 +521,8 @@ function expandErrors(raw: unknown, at: string, depth: number, errors: string[])
       !exp.fields.every((f) => typeof f === 'string' && IDENT_RE.test(f))
     )
       errors.push(`${here}.fields must be a list of field names`)
+    if (exp.match !== undefined && (typeof exp.match !== 'string' || !IDENT_RE.test(exp.match)))
+      errors.push(`${here}.match must be a field name`)
     if (exp.expand !== undefined) expandErrors(exp.expand, `${here}.expand`, depth + 1, errors)
   }
 }

@@ -230,3 +230,68 @@ describe('groupM2aRows', () => {
     expect(g.get('units')?.length).toBe(2)
   })
 })
+
+describe('buildContext expand match', () => {
+  it('matches a side table on the named column, first row by id, and never selects a column twice', async () => {
+    const calls: Record<string, { whereIn?: unknown[]; select?: unknown[] }> = {}
+    const builder = (table: string) => {
+      const b: Record<string, unknown> = {}
+      calls[table] = calls[table] ?? {}
+      for (const m of ['where', 'whereNull', 'whereNotNull', 'orderBy']) b[m] = vi.fn(() => b)
+      b.whereIn = vi.fn((...a: unknown[]) => {
+        calls[table].whereIn = a
+        return b
+      })
+      if (table === 'warehouse_contacts')
+        b.limit = vi.fn(() => Promise.resolve([{ id: 3, user: 'aaaa-1' }]))
+      if (table === 'nivaro_relations') b.first = vi.fn(() => Promise.resolve(undefined))
+      if (table === 'nivaro_users')
+        b.select = vi.fn((cols: string[]) => {
+          calls[table].select = cols
+          return Promise.resolve([{ id: 'AAAA-1', email: 'rlee875@cable.example.com' }])
+        })
+      if (table === 'user_fusion_emails')
+        b.select = vi.fn((cols: string[]) => {
+          calls[table].select = cols
+          return Promise.resolve([
+            { id: 4, user: 'aaaa-1', fusion_email: 'RLEE875@example.COM' },
+            { id: 9, user: 'aaaa-1', fusion_email: 'LATER@example.COM' }
+          ])
+        })
+      return b
+    }
+    vi.mocked(db).mockImplementation(builder as never)
+    const out = await buildContext(
+      {
+        requestor_contact: {
+          collection: 'warehouse_contacts',
+          filter: { id: 3 },
+          limit: 1,
+          expand: {
+            user: {
+              collection: 'nivaro_users',
+              fields: ['email'],
+              expand: {
+                id: {
+                  collection: 'user_fusion_emails',
+                  match: 'user',
+                  fields: ['fusion_email', 'user']
+                }
+              }
+            }
+          }
+        }
+      } as never,
+      '1',
+      {}
+    )
+    const rows = out.requestor_contact as Array<Record<string, any>>
+    expect(rows[0].user_data?.email).toBe('rlee875@cable.example.com')
+    expect(rows[0].user_data?.id_data?.fusion_email).toBe('RLEE875@example.COM')
+    // The fk is matched on `user`, not on the side table's id.
+    expect(calls.user_fusion_emails.whereIn?.[0]).toBe('user')
+    // 'id' added once even though the nested fk is `id` (tedious answers a repeat as an array).
+    expect(calls.nivaro_users.select).toEqual(['id', 'email'])
+    expect(calls.user_fusion_emails.select).toEqual(['id', 'user', 'fusion_email'])
+  })
+})

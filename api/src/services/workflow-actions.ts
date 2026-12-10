@@ -113,6 +113,11 @@ export interface ContextExpandDef {
   fields: string[]
   /** The related rows' own M2O expansions (their fk columns are read even if not listed). */
   expand?: Record<string, ContextExpandDef>
+  /** The related collection's column the fk value is matched on (default `id`). Lets a row reach
+   *  a one-to-one side table keyed by it, e.g. `{ id: { collection: 'user_fusion_emails', match:
+   *  'user', fields: ['fusion_email'] } }` on a nivaro_users row lands that person's row on
+   *  `id_data`. The first matching row (lowest id) wins. */
+  match?: string
 }
 
 /** How deep nested `expand`s go (the payload-template hop loader stops at the same depth). */
@@ -410,21 +415,40 @@ async function expandContextRows(
         if (!collectionAllowed(target)) continue
         const cols = target === exp.collection ? fields : await existingColumns(target, fields)
         if (cols.length === 0) continue
+        // `match` only on the plain (non-M2A) target: an M2A item column always names the id.
+        const on = matchColumn(target === exp.collection ? exp.match : undefined)
         const ids = [...new Set(members.map((r) => r[fk]))]
+        // Never name a column twice in one select (tedious answers an array for it).
+        const picked = ['id', ...(on === 'id' ? [] : [on]), ...cols].filter(
+          (c, i, all) => all.findIndex((x) => x.toLowerCase() === c.toLowerCase()) === i
+        )
         // Chunked: the batch path expands many records' rows at once (2,100-parameter cap).
         const related = (await selectInChunks(ids as Array<string | number>, 1000, (chunk) =>
-          whereInList(db(target), 'id', chunk).select(['id', ...cols])
+          (on === 'id'
+            ? whereInList(db(target), 'id', chunk)
+            : whereInList(db(target), on, chunk).orderBy('id')
+          ).select(picked)
         )) as Array<Record<string, unknown>>
         tagRows(related, target, true)
         if (nested)
           await expandContextRows({ collection: target, expand: nested }, related, depth + 1)
-        const byId = new Map(related.map((x) => [String(x.id).toUpperCase(), x]))
-        for (const r of members) r[`${fk}_data`] = byId.get(String(r[fk]).toUpperCase()) ?? null
+        const byKey = new Map<string, Record<string, unknown>>()
+        for (const x of related) {
+          const k = String(x[on]).toUpperCase()
+          if (!byKey.has(k)) byKey.set(k, x)
+        }
+        for (const r of members) r[`${fk}_data`] = byKey.get(String(r[fk]).toUpperCase()) ?? null
       }
     } catch {
       /* expansion is best-effort */
     }
   }
+}
+
+/** The related column an expansion matches its fk on: `match` when it is a plain identifier,
+ *  else `id`. */
+export function matchColumn(match: unknown): string {
+  return typeof match === 'string' && IDENTIFIER_RE.test(match) ? match : 'id'
 }
 
 type ContextBatchKey = { column: string; from: '$id' | { field: string } }

@@ -73,3 +73,19 @@ describe('validateLookups expand', () => {
     }
   })
 })
+
+describe('validateLookups expand match', () => {
+  it('accepts a field name and refuses anything else', () => {
+    const at = (match: unknown) =>
+      validateLookups({
+        c: {
+          collection: 'warehouse_contacts',
+          expand: { user: { collection: 'user_fusion_emails', match, fields: ['fusion_email'] } }
+        }
+      })
+    expect(at('user').ok).toBe(true)
+    const bad = at('user; drop')
+    expect(bad.ok).toBe(false)
+    if (!bad.ok) expect(bad.errors.join(' ')).toContain('match must be a field name')
+  })
+})
