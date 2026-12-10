@@ -15,6 +15,7 @@ import { CopyFromProjectButton, CopyStageBar, copyRequestBody } from './OwnerCop
 import { OwnerRecordTrial } from './OwnerRecordTrial'
 import {
   type CopyAction,
+  type CopyContextFilter,
   type CopyPlan,
   copySourceOptions,
   stagedCellKey,
@@ -1093,6 +1094,17 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
   const allColFilterItems = () =>
     colFilterItemQueries.flatMap((q) => (q.data as Record<string, unknown>[] | undefined) ?? [])
 
+  // The target's other picked filters (zone, project type…): a copy lands there, never under
+  // the source project's own values (#1403).
+  const copyContext = (copyField: string): CopyContextFilter[] =>
+    colFilterDims
+      .filter((d) => d.field !== copyField && filterValues[d.id])
+      .map((d) => ({
+        field: d.field,
+        value: filterValues[d.id],
+        id_value: getIdValue(d, filterValues[d.id], undefined, allColFilterItems())
+      }))
+
   // Save the staged copy: the same request, bound to the reviewed plan. A matrix that moved
   // since answers 409 with the fresh plan, which replaces the stage for another look.
   const saveCopy = useMutation({
@@ -1101,7 +1113,7 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
       const toId = dim ? getIdValue(dim, plan.to, undefined, allColFilterItems()) : null
       return client.request<{ data: { applied: boolean; counts: CopyPlan['counts'] } }>(
         post(`/pipelines/${templateId}/owner-groups/copy-project`, {
-          ...copyRequestBody(plan.field, plan.from, plan.to, toId, plan.mode),
+          ...copyRequestBody(plan.field, plan.from, plan.to, toId, plan.mode, plan.context ?? []),
           dry_run: false,
           plan_hash: plan.plan_hash
         })
@@ -1236,6 +1248,7 @@ export function OwnerMatrix({ templateId, states, bindings }: OwnerMatrixProps) 
                   target={filterValues[d.id]}
                   targetIdValue={getIdValue(d, filterValues[d.id], undefined, allColFilterItems())}
                   sources={copySourceOptions(groupsMap, d.field, filterValues[d.id])}
+                  context={copyContext(d.field)}
                   disabled={unmetRequired.length > 0}
                   onStaged={(plan) => {
                     setBulkOpen(false)

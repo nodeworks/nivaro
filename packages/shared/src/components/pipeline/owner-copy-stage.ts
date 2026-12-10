@@ -37,11 +37,20 @@ export interface CopyPlanPerson {
   inactive: boolean
 }
 
+/** One of the target's other picked filters, sent with a copy (the copy lands there). */
+export interface CopyContextFilter {
+  field: string
+  value: string
+  id_value: number | string | null
+}
+
 export interface CopyPlan {
   field: string
   from: string
   to: string
   mode: CopyMode
+  /** The target context the plan was made for (echoed; Save sends it again). */
+  context?: CopyContextFilter[]
   row_field: string | null
   items: CopyPlanItem[]
   duplicates: number

@@ -84,6 +84,12 @@ export interface CopyRequest {
   to: string
   toIdValue: unknown
   mode: CopyMode
+  /** The target's context: the other filters picked with it (e.g. its zone and project type).
+   *  Each copied group takes these values in place of the source's, so the copy lands where the
+   *  target lives — the source project's own zone / project type would never match a target
+   *  record (#1403: copying a Commercial project onto a BUILDINGS/LAND one made overrides no
+   *  record could meet). Empty = the source's other filters are kept as they are. */
+  context?: CopyFilter[]
 }
 
 const up = (v: unknown) => String(v ?? '').toUpperCase()
@@ -126,6 +132,25 @@ export function retarget(
   )
 }
 
+/** The copied filters with the target's context laid over them: a context field replaces the
+ *  source's filter on that field, or is added when the source had none. */
+export function withContext(
+  filters: CopyFilter[],
+  context: CopyFilter[] | undefined
+): CopyFilter[] {
+  if (!context?.length) return filters
+  const fields = new Set(context.map((c) => c.field))
+  return [
+    ...filters.filter((f) => !fields.has(f.field)),
+    ...context.map((c) => ({
+      field: c.field,
+      op: 'eq',
+      value: c.value,
+      id_value: c.id_value ?? null
+    }))
+  ]
+}
+
 /** Which group wins a cell: lower priority first, then the id (stable). */
 function winnerFirst(a: CopyGroup, b: CopyGroup): number {
   return a.priority - b.priority || (up(a.id) < up(b.id) ? -1 : up(a.id) > up(b.id) ? 1 : 0)
@@ -148,7 +173,7 @@ export function planOwnerCopy(groups: CopyGroup[], req: CopyRequest): CopyPlan {
   const duplicates: string[] = []
   const planned = new Set<string>()
   for (const g of sources) {
-    const filters = retarget(g.filters, field, from, to, toIdValue)
+    const filters = withContext(retarget(g.filters, field, from, to, toIdValue), req.context)
     const k = cellKey(g.state, filters)
     if (planned.has(k)) {
       duplicates.push(up(g.id))
@@ -225,6 +250,7 @@ export function copyPlanHash(matrixHash: string, req: CopyRequest, plan: CopyPla
         req.to,
         req.toIdValue ?? null,
         req.mode,
+        (req.context ?? []).map((c) => [c.field, String(c.value ?? ''), c.id_value ?? null]),
         writes
       ])
     )

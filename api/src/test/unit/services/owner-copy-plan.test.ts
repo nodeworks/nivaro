@@ -212,3 +212,72 @@ describe('planOwnerCopy', () => {
     expect(copyPlanHash('m1', { ...r, to: 'P-201' }, plan)).not.toBe(h)
   })
 })
+
+describe('planOwnerCopy with the target context (#1403)', () => {
+  const PTYPE = 'project.project_type.name'
+  const DIV = 'divisions.short_name'
+  // A source override as the matrix stores it: row (zone) + division + project type + project.
+  const src = (
+    id: string,
+    state: string,
+    zone: string,
+    div: string,
+    users: string[],
+    priority = 0
+  ) => ({
+    ...g(id, state, zone, 'P-100', users, { priority }),
+    filters: [
+      { field: ZONE, op: 'eq', value: zone, id_value: 1 },
+      { field: DIV, op: 'eq', value: div, id_value: 2 },
+      { field: PTYPE, op: 'eq', value: 'Commercial', id_value: 26 },
+      { field: PROJ, op: 'eq', value: 'P-100', id_value: 10 }
+    ]
+  })
+  const context = [
+    { field: DIV, op: 'eq', value: 'EAST', id_value: 8 },
+    { field: PTYPE, op: 'eq', value: 'BUILDINGS/LAND', id_value: 3 }
+  ]
+
+  it("lands every copied override under the target's own division and project type", () => {
+    const plan = planOwnerCopy([src('a', S1, 'NED', 'Zone 1', ['u-ann'])], req({ context }))
+    expect(plan.items).toHaveLength(1)
+    const f = plan.items[0].filters
+    expect(f.find((x) => x.field === DIV)).toMatchObject({ value: 'EAST', id_value: 8 })
+    expect(f.find((x) => x.field === PTYPE)).toMatchObject({ value: 'BUILDINGS/LAND', id_value: 3 })
+    expect(f.find((x) => x.field === PROJ)).toMatchObject({ value: 'P-200', id_value: 20 })
+    expect(f.find((x) => x.field === ZONE)).toMatchObject({ value: 'NED' })
+    expect(f).toHaveLength(4)
+  })
+
+  it('collapses the same region under two source divisions to the winner', () => {
+    const plan = planOwnerCopy(
+      [src('old', S1, 'FRE', 'Zone 1', ['u-old'], 5), src('new', S1, 'FRE', 'EAST', ['u-new'], 1)],
+      req({ context })
+    )
+    expect(plan.items).toHaveLength(1)
+    expect(plan.items[0].users).toEqual(['U-NEW'])
+    expect(plan.duplicates).toEqual(['OLD'])
+  })
+
+  it("meets the target's existing override in that context (skip keeps it)", () => {
+    const target = {
+      ...src('t', S1, 'NED', 'EAST', ['u-own']),
+      filters: [
+        { field: ZONE, op: 'eq', value: 'NED', id_value: 1 },
+        ...context,
+        { field: PROJ, op: 'eq', value: 'P-200', id_value: 20 }
+      ]
+    }
+    const plan = planOwnerCopy([src('a', S1, 'NED', 'Zone 1', ['u-ann']), target], req({ context }))
+    expect(plan.items[0]).toMatchObject({ action: 'skip', target_group_id: 'T' })
+  })
+
+  it('binds the context into the plan hash', () => {
+    const groups = [src('a', S1, 'NED', 'Zone 1', ['u-ann'])]
+    const r1 = req({ context })
+    const r2 = req({ context: [context[0]] })
+    expect(copyPlanHash('m', r1, planOwnerCopy(groups, r1))).not.toBe(
+      copyPlanHash('m', r2, planOwnerCopy(groups, r2))
+    )
+  })
+})

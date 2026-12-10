@@ -6,6 +6,7 @@ import { markConfigRead } from '../services/config-live.js'
 import { PIPELINES_EDIT_OWNER_MATRIX } from '../services/core-permissions/records-workflow.js'
 import { announceOwnerChange, ownerChangeBaseline } from '../services/owner-change-live.js'
 import {
+  type CopyFilter,
   type CopyMode,
   type CopyPlan,
   type CopyRequest,
@@ -66,6 +67,7 @@ type Body = {
   mode?: unknown
   dry_run?: unknown
   plan_hash?: unknown
+  context?: unknown
 }
 
 /** The request, checked against the template's dimensions; or the refusal. */
@@ -90,18 +92,43 @@ export function readCopyRequest(
   const mode: CopyMode = body.mode === 'replace' ? 'replace' : 'skip'
   if (body.mode !== undefined && body.mode !== 'skip' && body.mode !== 'replace')
     return { error: 'mode must be skip or replace.', code: 'BAD_REQUEST' }
-  const raw = body.to_id_value
-  const toIdValue =
-    raw == null || raw === ''
-      ? null
-      : typeof raw === 'number' && Number.isSafeInteger(raw)
-        ? raw
-        : typeof raw === 'string' && raw.length <= 64
-          ? raw
-          : undefined
+  const toIdValue = readIdValue(body.to_id_value)
   if (toIdValue === undefined) return { error: 'to_id_value is not an id.', code: 'BAD_REQUEST' }
   const rowField = ctx.dimensions.find((d) => d.is_row_axis)?.field ?? null
-  return { field, rowField, from, to, toIdValue, mode }
+  // The target's context: the other context filters picked with it. Only this pipeline's own
+  // column dimensions, each once, never the copied field or the row axis.
+  const context: CopyFilter[] = []
+  if (body.context != null) {
+    if (!Array.isArray(body.context) || body.context.length > 20)
+      return { error: 'context must be a list of filters.', code: 'BAD_REQUEST' }
+    const colFields = new Set(ctx.dimensions.filter((d) => !d.is_row_axis).map((d) => d.field))
+    for (const c of body.context as unknown[]) {
+      const o = (c ?? {}) as Record<string, unknown>
+      const f = typeof o.field === 'string' ? o.field.trim() : ''
+      const v = typeof o.value === 'string' ? o.value.trim() : ''
+      const id = readIdValue(o.id_value)
+      if (!f || !v || v.length > MAX_VALUE || id === undefined)
+        return { error: 'Each context filter needs a field and a value.', code: 'BAD_REQUEST' }
+      if (f === field || f === rowField || !colFields.has(f) || context.some((x) => x.field === f))
+        return {
+          error: 'Context filters must be other context filters of this pipeline, each once.',
+          code: 'BAD_FIELD'
+        }
+      context.push({ field: f, op: 'eq', value: v, id_value: id })
+    }
+  }
+  return { field, rowField, from, to, toIdValue, mode, context }
+}
+
+/** An id value as filters store it: null, a safe integer or a short string; undefined = refused. */
+function readIdValue(raw: unknown): string | number | null | undefined {
+  return raw == null || raw === ''
+    ? null
+    : typeof raw === 'number' && Number.isSafeInteger(raw)
+      ? raw
+      : typeof raw === 'string' && raw.length <= 64
+        ? raw
+        : undefined
 }
 
 async function previewBody(ctx: OwnerCopyContext, req: CopyRequest, plan: CopyPlan) {
@@ -111,6 +138,7 @@ async function previewBody(ctx: OwnerCopyContext, req: CopyRequest, plan: CopyPl
     from: req.from,
     to: req.to,
     mode: req.mode,
+    context: req.context ?? [],
     row_field: req.rowField,
     items: plan.items,
     duplicates: plan.duplicates.length,

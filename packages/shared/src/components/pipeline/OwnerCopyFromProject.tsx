@@ -7,6 +7,7 @@ import { Button } from '../ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import {
   type CopyAction,
+  type CopyContextFilter,
   type CopyMode,
   type CopyPlan,
   type CopyPlanItem,
@@ -24,9 +25,11 @@ export function copyRequestBody(
   from: string,
   to: string,
   toIdValue: number | null,
-  mode: CopyMode
+  mode: CopyMode,
+  /** The target's other picked filters (its zone, project type…): the copy lands there. */
+  context: CopyContextFilter[] = []
 ) {
-  return { field, from, to, to_id_value: toIdValue, mode }
+  return { field, from, to, to_id_value: toIdValue, mode, context }
 }
 
 export function CopyFromProjectButton({
@@ -36,6 +39,7 @@ export function CopyFromProjectButton({
   target,
   targetIdValue,
   sources,
+  context,
   disabled,
   onStaged
 }: {
@@ -46,6 +50,8 @@ export function CopyFromProjectButton({
   target: string
   targetIdValue: number | null
   sources: Array<{ value: string; groups: number }>
+  /** The other filters picked with the target; copied owners take these values. */
+  context: CopyContextFilter[]
   disabled?: boolean
   onStaged: (plan: CopyPlan) => void
 }) {
@@ -77,7 +83,7 @@ export function CopyFromProjectButton({
     try {
       const r = await client.request<{ data: CopyPlan }>(
         post(`/pipelines/${templateId}/owner-groups/copy-project`, {
-          ...copyRequestBody(field, from, target, targetIdValue, mode),
+          ...copyRequestBody(field, from, target, targetIdValue, mode, context),
           dry_run: true
         })
       )
