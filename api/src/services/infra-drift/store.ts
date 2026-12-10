@@ -103,9 +103,17 @@ const cut = (v: unknown, n: number): string | null => {
 
 /**
  * Which Docker host a stack + environment is read from: the baseline's own host, else the
- * DOCKER_HOSTS entry named like the environment (any case), else the only configured host.
+ * DOCKER_HOSTS entry named like the environment (any case), else — only for THIS instance's own
+ * environment — the only configured host. A baseline of another environment never falls back to
+ * the lone host: that host is this instance's own, so staging compared production's baseline
+ * (a stale row from before production recorded its own) with staging's live stack and alerted
+ * "drift" after every release (2026-12-10).
  */
-export function resolveDriftHost(b: Pick<BaselineRow, 'host' | 'environment'>): {
+export function resolveDriftHost(
+  b: Pick<BaselineRow, 'host' | 'environment'>,
+  /** This instance's environment (services/app-info.ts appEnvironment). */
+  here: string = appEnvironment()
+): {
   host: DockerHost | null
   why: string | null
 } {
@@ -121,7 +129,12 @@ export function resolveDriftHost(b: Pick<BaselineRow, 'host' | 'environment'>): 
   const env = b.environment.toLowerCase()
   const named = all.find((h) => h.name.toLowerCase() === env)
   if (named) return { host: named, why: null }
-  if (all.length === 1) return { host: all[0], why: null }
+  if (all.length === 1 && env === here.toLowerCase()) return { host: all[0], why: null }
+  if (all.length === 1)
+    return {
+      host: null,
+      why: `Not checked from here: this instance is ${here} and its only Docker host is its own. ${b.environment} checks its own stack, or name a host "${b.environment}" in DOCKER_HOSTS.`
+    }
   return {
     host: null,
     why: `No Docker host named "${b.environment}" — name one after the environment in DOCKER_HOSTS.`
@@ -414,9 +427,19 @@ export async function checkBaseline(
       })
     return { ...base, ...o }
   }
-  const { host, why } = resolveDriftHost(b)
+  const here = appEnvironment()
+  const { host, why } = resolveDriftHost(b, here)
   // Not "no drift": without a live source nothing was compared, and the status says so.
-  if (!host) return finish({ status: 'no-source', message: why, drift: 0, new_findings: [] })
+  if (!host) {
+    // Another environment's stack this instance cannot read: findings an earlier check left
+    // open were never this instance's to judge (they came from comparing with its OWN host), so
+    // they close rather than sit as standing drift.
+    if (b.environment.toLowerCase() !== here.toLowerCase()) {
+      await recordFindings(b, [], k, now)
+      await k(BASELINES).where({ id: b.id }).update({ drift_count: 0 })
+    }
+    return finish({ status: 'no-source', message: why, drift: 0, new_findings: [] })
+  }
   let live: NormalizedService[]
   try {
     live = await (opts.readLive ?? readLiveStack)(host, b.stack)

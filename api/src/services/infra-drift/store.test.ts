@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isDuplicateKey, withStackLock } from './store.js'
+import { isDuplicateKey, resolveDriftHost, withStackLock } from './store.js'
 
 /** A Redis double with SET NX EX and the compare-and-delete release script. */
 function fakeRedis() {
@@ -95,5 +95,44 @@ describe('drift notice text (army 11 O4-8)', () => {
     expect(
       alertNote({ stack: 'efp', environment: 'staging', new_findings: [] }, 'staging').subject
     ).toBe('Stack drift: efp on staging — 0 changes in 0 services')
+  })
+})
+
+describe('resolveDriftHost', () => {
+  const withHosts = async (value: string, fn: () => Promise<void> | void) => {
+    const before = process.env.DOCKER_HOSTS
+    process.env.DOCKER_HOSTS = value
+    try {
+      await fn()
+    } finally {
+      if (before === undefined) delete process.env.DOCKER_HOSTS
+      else process.env.DOCKER_HOSTS = before
+    }
+  }
+
+  it('reads its own environment from the only configured host', async () => {
+    await withHosts('local=http://docker-proxy:2375', () => {
+      const r = resolveDriftHost({ host: null, environment: 'staging' }, 'staging')
+      expect(r.host?.name).toBe('local')
+    })
+  })
+
+  it('never reads another environment from the lone host (that host is its own)', async () => {
+    await withHosts('local=http://docker-proxy:2375', () => {
+      const r = resolveDriftHost({ host: null, environment: 'production' }, 'staging')
+      expect(r.host).toBeNull()
+      expect(r.why).toMatch(/Not checked from here/)
+    })
+  })
+
+  it('still reads another environment from a host named after it, or the baseline host', async () => {
+    await withHosts('staging=http://a:2375,production=http://b:2375', () => {
+      expect(
+        resolveDriftHost({ host: null, environment: 'production' }, 'staging').host?.name
+      ).toBe('production')
+      expect(
+        resolveDriftHost({ host: 'staging', environment: 'production' }, 'staging').host?.name
+      ).toBe('staging')
+    })
   })
 })

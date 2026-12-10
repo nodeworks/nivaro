@@ -38,7 +38,7 @@ export const infrastructureDriftDocs: DocSection = {
       type: 'ul',
       items: [
         "services is the array docker service inspect prints for the stack's services (at most 200, 8 MB). Services of another stack are left out and listed in the answer as ignored. Only the compared fields are stored.",
-        'Leave services out and Nivaro reads the stack itself from the Docker host named like the environment in DOCKER_HOSTS (or the only host, or the one named in "host").',
+        'Leave services out and Nivaro reads the stack itself from the Docker host named like the environment in DOCKER_HOSTS (or the one named in "host"; the only configured host is used for this instance\'s own environment only).',
         'A new baseline replaces the previous one for that stack and environment (the last 10 are kept) and closes its open differences.'
       ]
     },
@@ -49,7 +49,7 @@ export const infrastructureDriftDocs: DocSection = {
     },
     {
       type: 'p',
-      text: 'Without a Docker host the card says "No live source — set DOCKER_HOSTS" instead of claiming there is no drift: nothing was compared. The hashes are keyed with the instance\'s SESSION_SECRET: without one, baselines are refused (503) and checks fail rather than hash with a fixed key; if it changes, hashed values can no longer be compared until the next baseline, and the check says so. One check per stack and environment runs at a time across replicas (a Redis lease), so the nightly job and Check now never record or alert the same difference twice.'
+      text: "Without a Docker host the card says \"No live source — set DOCKER_HOSTS\" instead of claiming there is no drift: nothing was compared. Another environment's stack is checked only from a host named after that environment: an instance's lone Docker host is its own, so a production baseline found on staging (for example one copied over) is not compared there; its open findings close and the card says it is not checked from here. The hashes are keyed with the instance's SESSION_SECRET: without one, baselines are refused (503) and checks fail rather than hash with a fixed key; if it changes, hashed values can no longer be compared until the next baseline, and the check says so. One check per stack and environment runs at a time across replicas (a Redis lease), so the nightly job and Check now never record or alert the same difference twice."
     },
     { type: 'h2', id: 'infrastructure-drift-where', text: 'Where it shows' },
     {
