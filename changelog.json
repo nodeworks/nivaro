@@ -1,10 +1,52 @@
 {
-  "generated_at": "2026-12-10T14:01:20.334Z",
+  "generated_at": "2026-12-10T16:26:33.488Z",
   "releases": [
+    {
+      "version": "0.3.271",
+      "tag": "v0.3.271",
+      "date": "2026-12-10T11:26:03-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "profile",
+              "text": "host fields in the About card (aboutFields)",
+              "hash": "a9419f646"
+            },
+            {
+              "section": "Added",
+              "scope": "erp-context",
+              "text": "expand may match a side table on another column",
+              "hash": "a608ecd9b"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "referenced-by",
+              "text": "list records linked through a junction",
+              "hash": "59e862818"
+            },
+            {
+              "section": "Fixed",
+              "scope": "people",
+              "text": "This week counts lines filled in on a move with the move",
+              "hash": "7836f66c5"
+            }
+          ]
+        }
+      ],
+      "count": 4
+    },
     {
       "version": "0.3.270",
       "tag": "v0.3.270",
-      "date": "2026-12-10T09:00:58-05:00",
+      "date": "2026-12-10T09:01:20-05:00",
       "sections": [
         {
           "label": "Fixed",
