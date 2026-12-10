@@ -79,7 +79,9 @@ ARGS=()
 for p in "${STRIP_PATHS[@]}"; do ARGS+=(--path "$p"); done
 # Old revisions of otherwise-clean files (early README etc.) carried internal
 # hostnames; redact the strings everywhere without dropping the files.
-printf 'regex:[Cc]%s==>example\n' 'om''cast' > /tmp/nivaro-redactions.txt
+# Any case: the leak check below matches without case, and a fixture in upper case
+# (an ERP email, workflow-actions.gate.test.ts 2026-12-10) slipped past [Cc].
+printf 'regex:(?i)c%s==>example\n' 'om''cast' > /tmp/nivaro-redactions.txt
 # Test fixtures shaped like provider keys trip GitHub push protection even
 # when fake (a Stripe-shaped value in replay-context.test.ts, 2026-10-10).
 # Built by concatenation so this script's own blob never matches.

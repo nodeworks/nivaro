@@ -248,14 +248,14 @@ describe('buildContext expand match', () => {
       if (table === 'nivaro_users')
         b.select = vi.fn((cols: string[]) => {
           calls[table].select = cols
-          return Promise.resolve([{ id: 'AAAA-1', email: 'rlee875@cable.example.com' }])
+          return Promise.resolve([{ id: 'AAAA-1', email: 'pat.lee@cable.example.com' }])
         })
       if (table === 'user_fusion_emails')
         b.select = vi.fn((cols: string[]) => {
           calls[table].select = cols
           return Promise.resolve([
-            { id: 4, user: 'aaaa-1', fusion_email: 'RLEE875@example.COM' },
-            { id: 9, user: 'aaaa-1', fusion_email: 'LATER@example.COM' }
+            { id: 4, user: 'aaaa-1', fusion_email: 'PAT_LEE@EXAMPLE.COM' },
+            { id: 9, user: 'aaaa-1', fusion_email: 'LATER@EXAMPLE.COM' }
           ])
         })
       return b
@@ -286,8 +286,8 @@ describe('buildContext expand match', () => {
       {}
     )
     const rows = out.requestor_contact as Array<Record<string, any>>
-    expect(rows[0].user_data?.email).toBe('rlee875@cable.example.com')
-    expect(rows[0].user_data?.id_data?.fusion_email).toBe('RLEE875@example.COM')
+    expect(rows[0].user_data?.email).toBe('pat.lee@cable.example.com')
+    expect(rows[0].user_data?.id_data?.fusion_email).toBe('PAT_LEE@EXAMPLE.COM')
     // The fk is matched on `user`, not on the side table's id.
     expect(calls.user_fusion_emails.whereIn?.[0]).toBe('user')
     // 'id' added once even though the nested fk is `id` (tedious answers a repeat as an array).
