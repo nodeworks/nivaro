@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useItemEditAuth } from '../../context'
 import { cn } from '../../lib/utils'
 import { PermissionSummaryCard } from '../access/PermissionSummary'
@@ -50,11 +50,14 @@ type ActivityView = 'feed' | 'day' | 'speed'
 export function PersonProfile({
   userId,
   className,
-  initialTab = 'overview'
+  initialTab = 'overview',
+  aboutFields
 }: {
   userId: string
   className?: string
   initialTab?: PersonProfileTab
+  /** Host fields in the About card (ProfileView `aboutFields`): administrators only. */
+  aboutFields?: (p: { userId: string; own: boolean; viewerIsAdmin: boolean }) => ReactNode
 }) {
   const auth = useItemEditAuth()
   const isAdmin = !!auth?.isAdmin
@@ -91,7 +94,13 @@ export function PersonProfile({
   const overview = (
     <div className='grid gap-4 lg:grid-cols-2'>
       <div className='space-y-4'>
-        <AboutCard profile={profile} isAdmin={isAdmin} />
+        <AboutCard
+          profile={profile}
+          isAdmin={isAdmin}
+          extraFields={
+            isAdmin ? aboutFields?.({ userId: profile.id, own: false, viewerIsAdmin: true }) : null
+          }
+        />
         <WorkingOnCard profile={profile} />
         {profile.direct_reports.length > 0 && (
           <TeamLoadCard

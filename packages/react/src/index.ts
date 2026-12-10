@@ -611,6 +611,7 @@ export {
   PretendDownList,
   type PretendDownOption,
   PretendDownSection,
+  type ProfileAboutFields,
   ProfileFieldsCard,
   ProfileSectionCard,
   ProfileView,

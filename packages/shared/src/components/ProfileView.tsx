@@ -1416,11 +1416,22 @@ function _SubscriptionsCard() {
  * notifications, security, preferences); anyone else's is PersonProfile —
  * slim for a colleague, full-featured for an admin.
  */
+/** Host fields about one person (e.g. an app's own per-person setting), drawn inside the "About
+ *  you" card of their own profile and the "About" card an administrator sees on someone else's
+ *  page. Each returns one grid cell (or a few); the host field saves on its own. Never shown to a
+ *  non-admin looking at someone else. */
+export type ProfileAboutFields = (p: {
+  userId: string
+  own: boolean
+  viewerIsAdmin: boolean
+}) => React.ReactNode
+
 export function ProfileView({
   userId,
   className,
   initialTab,
   extra,
+  aboutFields,
   pushServiceWorker = '/sw.js'
 }: {
   userId?: string | null
@@ -1429,23 +1440,42 @@ export function ProfileView({
   initialTab?: 'overview' | 'access' | 'activity' | 'did' | 'tools'
   /** Host-only cards for the OWN profile (a browser-push card, say), rendered in the right column. */
   extra?: React.ReactNode
+  /** Host fields in the person's About card (own profile: "About you"; an administrator on
+   *  someone else's page: "About"). */
+  aboutFields?: ProfileAboutFields
   /** Service worker the Browser notifications card registers (same origin); false hides the card. */
   pushServiceWorker?: string | false
 }) {
   const auth = useItemEditAuth()
   const isOwn = !userId || (auth?.userId != null && String(auth.userId) === String(userId))
   if (!isOwn)
-    return <PersonProfile userId={userId as string} className={className} initialTab={initialTab} />
-  return <OwnProfile className={className} extra={extra} pushServiceWorker={pushServiceWorker} />
+    return (
+      <PersonProfile
+        userId={userId as string}
+        className={className}
+        initialTab={initialTab}
+        aboutFields={aboutFields}
+      />
+    )
+  return (
+    <OwnProfile
+      className={className}
+      extra={extra}
+      aboutFields={aboutFields}
+      pushServiceWorker={pushServiceWorker}
+    />
+  )
 }
 
 function OwnProfile({
   className,
   extra,
+  aboutFields,
   pushServiceWorker
 }: {
   className?: string
   extra?: React.ReactNode
+  aboutFields?: ProfileAboutFields
   pushServiceWorker: string | false
 }) {
   const client = useNivaroClient()
@@ -1764,6 +1794,11 @@ function OwnProfile({
                 type='tel'
               />
               <Field label='Email' value={me.email ?? ''} disabled hint='managed by admin' />
+              {aboutFields?.({
+                userId: String(me.id),
+                own: true,
+                viewerIsAdmin: !!ownAuth?.isAdmin
+              })}
             </div>
           </SectionCard>
           <DelegationCard

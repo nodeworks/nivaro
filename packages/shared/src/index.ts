@@ -649,6 +649,7 @@ export {
   DisplayPrefsCard,
   LinkAppCard,
   NotificationRulesCard,
+  type ProfileAboutFields,
   ProfileFieldsCard,
   ProfileView,
   TimezoneCard

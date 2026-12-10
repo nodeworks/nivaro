@@ -12,7 +12,7 @@ import {
   Users,
   X
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { useNavigation, useNivaroClient } from '../../context'
 import { patch } from '../../lib/commands'
@@ -50,7 +50,16 @@ type AboutDraft = {
   manager_id: string | null
 }
 
-export function AboutCard({ profile: p, isAdmin }: { profile: PersonProfile; isAdmin: boolean }) {
+export function AboutCard({
+  profile: p,
+  isAdmin,
+  extraFields
+}: {
+  profile: PersonProfile
+  isAdmin: boolean
+  /** Host fields (ProfileView `aboutFields`) under the card's own; each saves on its own. */
+  extraFields?: ReactNode
+}) {
   const client = useNivaroClient()
   const invalidate = useInvalidatePerson(p.id)
   const base = useMemo<AboutDraft>(
@@ -221,6 +230,14 @@ export function AboutCard({ profile: p, isAdmin }: { profile: PersonProfile; isA
           )}
         </MetaGrid>
       )}
+      {extraFields ? (
+        <div
+          className='mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2 dark:border-border'
+          data-about-extra
+        >
+          {extraFields}
+        </div>
+      ) : null}
     </SectionCard>
   )
 }
