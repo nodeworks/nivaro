@@ -3507,7 +3507,9 @@ export async function buildServer() {
         }
 
         // Restart clean-ups: stranded job runs and conformance runs (services/restart-cleanups.ts).
-        await import('./services/restart-cleanups.js').then((m) => m.runRestartCleanups())
+        await import('./services/restart-cleanups.js').then((m) =>
+          m.runRestartCleanups(m.selfRetryingFrom(() => app.cron.list()))
+        )
       }
 
       // Shared deployment (P5-10): job-run history stays bounded per app. Self-hosted prunes it in
@@ -3533,7 +3535,7 @@ export async function buildServer() {
       if (multiTenant) {
         const cleanups = setTimeout(() => {
           void import('./services/restart-cleanups.js')
-            .then((m) => m.runRestartCleanupsPerApp())
+            .then((m) => m.runRestartCleanupsPerApp(m.selfRetryingFrom(() => app.cron.list())))
             .catch(() => {})
         }, 30_000)
         cleanups.unref()

@@ -7,8 +7,32 @@
 import { db } from '../db/index.js'
 import { type AppFanOutResult, forEachApp } from './app-jobs.js'
 
+/**
+ * Says whether a job id redoes itself: a scheduled job declared `idempotent: 'safe'` whose next
+ * run is already set (not paused, not chained away). A restart that cuts such a run loses
+ * nothing — the next tick does the same work — so it is marked `interrupted` in the job-runs
+ * log but raises no issue (GitLab efp-front-end#1406: every deploy cut the hourly
+ * session-replay-tiering run and opened an issue asking a person to re-run it by hand).
+ * Unknown ids (an extension job not registered yet at boot) count as not self-retrying.
+ */
+export type SelfRetryingJob = (jobId: string) => boolean
+
+/** The rule above, over the cron registry's list() (server.ts passes `app.cron.list()`). */
+export function selfRetryingFrom(
+  list: () => Array<{ id: string; idempotent?: string; paused?: boolean; nextRun: Date | null }>
+): SelfRetryingJob {
+  return (jobId) => {
+    try {
+      const e = list().find((x) => x.id === jobId)
+      return !!e && e.idempotent === 'safe' && !e.paused && e.nextRun != null
+    } catch {
+      return false
+    }
+  }
+}
+
 /** Both passes against the current database (the app's own inside a tenant context). */
-export async function runRestartCleanups(): Promise<void> {
+export async function runRestartCleanups(selfRetrying?: SelfRetryingJob): Promise<void> {
   // Restart impact report (#292): job runs still marked 'running' from
   // BEFORE this boot were killed by the restart — mark them interrupted
   // and raise one summary issue with the names.
@@ -51,14 +75,18 @@ export async function runRestartCleanups(): Promise<void> {
           stranded.map((r) => r.id)
         )
         .update({ status: 'interrupted', finished_at: new Date() })
-      const { trackError } = await import('./error-tracking.js')
-      const { restartImpactIssue } = await import('./system-issues.js')
-      await trackError(
-        restartImpactIssue(
-          stranded.map((r) => r.job_id),
-          stranded.length
+      // Only runs a person may need to redo are worth an issue (see SelfRetryingJob).
+      const needsPerson = stranded.filter((r) => !selfRetrying?.(String(r.job_id)))
+      if (needsPerson.length > 0) {
+        const { trackError } = await import('./error-tracking.js')
+        const { restartImpactIssue } = await import('./system-issues.js')
+        await trackError(
+          restartImpactIssue(
+            needsPerson.map((r) => r.job_id),
+            needsPerson.length
+          )
         )
-      )
+      }
     }
   } catch {
     /* job-runs table shape mid-migration — skip */
@@ -83,10 +111,12 @@ export async function runRestartCleanups(): Promise<void> {
 }
 
 /** Shared deployment: both passes once in every active app. Never throws. */
-export async function runRestartCleanupsPerApp(): Promise<AppFanOutResult> {
+export async function runRestartCleanupsPerApp(
+  selfRetrying?: SelfRetryingJob
+): Promise<AppFanOutResult> {
   try {
     return await forEachApp(async () => {
-      await runRestartCleanups()
+      await runRestartCleanups(selfRetrying)
       return 'ran'
     })
   } catch {
