@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-10T16:26:33.488Z",
+  "generated_at": "2026-12-10T18:24:02.163Z",
   "releases": [
+    {
+      "version": "0.3.272",
+      "tag": "v0.3.272",
+      "date": "2026-12-10T13:23:34-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "layouts",
+              "text": "host display blocks and first tab placement",
+              "hash": "9045356d0"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "publish",
+              "text": "redact the internal domain in any case",
+              "hash": "434b54781"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.271",
       "tag": "v0.3.271",
-      "date": "2026-12-10T11:26:03-05:00",
+      "date": "2026-12-10T11:26:33-05:00",
       "sections": [
         {
           "label": "Added",
