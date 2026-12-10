@@ -54,7 +54,10 @@ function FirstTabSettings(props: SectionProps) {
       firstTabPatch(conditions, { ...current, label: name }),
       changeLabel('layout.first_tab_label')
     )
-  const looseTabs = props.bundle.groups.some((g) => g.type === 'tab' && !g.parent_key)
+  const looseTabList = props.bundle.groups
+    .filter((g) => g.type === 'tab' && !g.parent_key)
+    .sort((a, b) => a.sort - b.sort)
+  const looseTabs = looseTabList.length > 0
   const noTabsNote = looseTabs
     ? undefined
     : 'Takes effect once the form has a tab outside a tab container.'
@@ -99,6 +102,25 @@ function FirstTabSettings(props: SectionProps) {
               props.set(
                 firstTabPatch(conditions, { ...current, sections: on }),
                 toggleLabel('layout.first_tab_sections', on)
+              )
+            }
+          />
+        }
+      />
+      <Setting
+        k='layout.first_tab_after'
+        note={noTabsNote}
+        control={
+          <PickList
+            ariaLabel='First tab goes after'
+            value={current.after ?? null}
+            placeholder='Leads the strip'
+            clearLabel='Leads the strip'
+            options={looseTabList.map((g) => ({ value: g.key, label: g.label || g.key }))}
+            onChange={(after) =>
+              props.set(
+                firstTabPatch(conditions, { ...current, after }),
+                changeLabel('layout.first_tab_after')
               )
             }
           />

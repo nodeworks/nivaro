@@ -4,7 +4,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NivaroProvider } from '../context'
-import { firstTabOf, firstTabPatch } from '../lib/layout-resolve'
+import { registerHostDisplay } from '../lib/host-displays'
+import { firstTabOf, firstTabPatch, placeFirstTab } from '../lib/layout-resolve'
 import { ItemEditForm } from './ItemEditForm'
 import type { ActiveLayoutData, CMSField, FieldGroup } from './item-edit/types'
 
@@ -62,6 +63,11 @@ const FIELDS = [
   { ...field('u', '', 2), group_key: null, required: true }
 ]
 
+// A host block placed on the Lines tab by a test (cleared after each).
+let EXTRA: CMSField[] = []
+// Groups a test adds (cleared after each).
+let EXTRA_GROUPS: FieldGroup[] = []
+
 function layout(
   conditions: unknown,
   overrides: Record<string, Record<string, unknown>> = {}
@@ -77,9 +83,9 @@ function layout(
       ai_enabled: false,
       conditions
     } as ActiveLayoutData['layout'],
-    groups: GROUPS,
+    groups: [...GROUPS, ...EXTRA_GROUPS],
     assignments: [
-      ...FIELDS.map((f) => ({
+      ...[...FIELDS, ...EXTRA].map((f) => ({
         field: f.field,
         sort: f.sort,
         group_key: f.group_key,
@@ -108,7 +114,8 @@ function makeClient() {
       const p = cmd._path
       if (p === '/collection-layouts/active') return { data: LAYOUT }
       if (p === '/users/me') return { data: { role: 'r-vendor-desk' } }
-      if (p === '/field-config/bids' || p === '/field-config/bids/project') return { data: FIELDS }
+      if (p === '/field-config/bids' || p === '/field-config/bids/project')
+        return { data: [...FIELDS, ...EXTRA] }
       if (p === '/collections/bids') return { data: { display_name: 'Bids' } }
       if (p === '/items/bids/1') return { data: { id: 1, a: 'A', b: 'B', l: 'L' } }
       if ((cmd._method ?? 'GET').toUpperCase() !== 'GET') return { data: null }
@@ -161,6 +168,8 @@ afterEach(() => {
   HTMLElement.prototype.getBoundingClientRect = realRect
   window.localStorage.clear()
   window.history.replaceState(null, '', '/')
+  EXTRA = []
+  EXTRA_GROUPS = []
   LAYOUT = layout(null)
 })
 
@@ -266,6 +275,123 @@ describe('tab mode first tab', () => {
   })
 })
 
+// first_tab.after (2026-12-10): the first tab may follow another tab, so a host's Overview
+// tab can lead the strip (EFP bids: Overview | Vendor | Details | Lines).
+describe('tab mode first tab position', () => {
+  const active = (key: string) => tab(key)?.className.includes('text-primary') ?? false
+  const order = () =>
+    [...host.querySelectorAll('[data-tab-key]')].map((el) => el.getAttribute('data-tab-key'))
+
+  it('after a tab: the strip puts it there and the form opens on the tab that leads', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true, after: 'lines_tab' } })
+    window.localStorage.setItem('nvr_tab_bids', '__general__')
+    await mount()
+    expect(order()).toEqual(['lines_tab', '__general__'])
+    expect(active('lines_tab')).toBe(true)
+    await openTab('__general__')
+    expect(sectionCard('round')).not.toBeNull()
+  })
+
+  it('after a tab the layout no longer has: it leads as before', async () => {
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true, after: 'gone_tab' } })
+    await mount()
+    expect(order()).toEqual(['__general__', 'lines_tab'])
+  })
+})
+
+describe('host blocks and onLayoutFields', () => {
+  it('a host block draws bare across its tab: no label row, no input box', async () => {
+    registerHostDisplay(
+      'test-panel',
+      ({ itemId }) => <div data-test-panel>{`panel for ${itemId}`}</div>,
+      { block: true, label: 'Test panel' }
+    )
+    EXTRA = [
+      {
+        ...field('__host_test-panel__', 'lines_tab', 2),
+        interface: 'host-display',
+        label: 'Value',
+        readonly: true,
+        options: { col_span: 12, host_key: 'test-panel' }
+      } as CMSField
+    ]
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    await mount()
+    await openTab('lines_tab')
+    const block = host.querySelector('[data-host-block="__host_test-panel__"]')
+    expect(block?.textContent).toBe('panel for 1')
+    // No field chrome: no label row or the value box of a host display row.
+    expect(block?.closest('[data-field-interface]')).toBeNull()
+    expect(host.querySelector('[data-host-display="__host_test-panel__"]')).toBeNull()
+    expect((host.textContent ?? '').includes('Value')).toBe(false)
+  })
+
+  it('a tab holding only blocks drops its own card; a mixed one keeps it', async () => {
+    registerHostDisplay('test-panel', () => <div data-test-panel>panel</div>, {
+      block: true,
+      label: 'Test panel'
+    })
+    const block = (f: string, g: string, sort: number) =>
+      ({
+        ...field(f, g, sort),
+        field: '__host_test-panel__',
+        interface: 'host-display',
+        readonly: true,
+        options: { col_span: 12, host_key: 'test-panel' }
+      }) as CMSField
+    EXTRA_GROUPS = [group(4, 'panel_tab', 'tab', 6, { label: 'Panel' })]
+    EXTRA = [block('__host_test-panel__', 'panel_tab', 0)]
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    await mount()
+    await openTab('panel_tab')
+    expect(host.querySelector('[data-tab-pane="panel_tab"]')?.className).not.toContain('border')
+    await openTab('lines_tab')
+    expect(host.querySelector('[data-tab-pane="lines_tab"]')?.className).toContain('border')
+  })
+
+  it('a section holding only blocks keeps its title, not its card', async () => {
+    registerHostDisplay('test-panel', () => <div data-test-panel>panel</div>, {
+      block: true,
+      label: 'Test panel'
+    })
+    const block = (f: string, g: string, sort: number) =>
+      ({
+        ...field(f, g, sort),
+        field: '__host_test-panel__',
+        interface: 'host-display',
+        readonly: true,
+        options: { col_span: 12, host_key: 'test-panel' }
+      }) as CMSField
+    EXTRA_GROUPS = [group(5, 'panel_sec', 'section', 2, { label: 'Panel section' })]
+    EXTRA = [block('__host_test-panel__', 'panel_sec', 0)]
+    LAYOUT = layout({ first_tab: { label: 'Details', sections: true } })
+    await mount()
+    const sec = host.querySelector('[data-section-key="panel_sec"]')
+    expect(sec?.hasAttribute('data-blocks-only')).toBe(true)
+    expect(sec?.className).not.toContain('border')
+    expect(host.querySelector('[data-section-key="round"]')?.hasAttribute('data-blocks-only')).toBe(
+      false
+    )
+  })
+
+  it('onLayoutFields hands the host what the form places, once it is known', async () => {
+    const seen: string[][] = []
+    await mount({ onLayoutFields: (f) => seen.push(f) })
+    expect(seen.at(-1)).toEqual(['__comments__', 'a', 'b', 'c', 'l', 'u'])
+  })
+})
+
+describe('placeFirstTab', () => {
+  const t = (key: string) => ({ key })
+  it('leads without `after`, follows the named tab, leads when the name matches none', () => {
+    expect(placeFirstTab([t('a'), t('b')], t('g'), null).map((x) => x.key)).toEqual(['g', 'a', 'b'])
+    expect(placeFirstTab([t('a'), t('b')], t('g'), 'a').map((x) => x.key)).toEqual(['a', 'g', 'b'])
+    expect(placeFirstTab([t('a'), t('b')], t('g'), 'b').map((x) => x.key)).toEqual(['a', 'b', 'g'])
+    expect(placeFirstTab([t('a')], t('g'), 'zz').map((x) => x.key)).toEqual(['g', 'a'])
+    expect(placeFirstTab([t('a')], null, 'a').map((x) => x.key)).toEqual(['a'])
+  })
+})
+
 // A layout with first_tab opens a record on its first tab every time (Rob 2026-12-03:
 // a reopened bid landed on Lines); only ?step= picks another. Other layouts remember.
 describe('tab mode opening tab', () => {
@@ -368,16 +494,23 @@ describe('lock condition reason', () => {
 
 describe('firstTabOf / firstTabPatch', () => {
   it('reads the setting, trimming the name; anything else reads as off', () => {
-    expect(firstTabOf(null)).toEqual({ label: null, sections: false })
+    expect(firstTabOf(null)).toEqual({ label: null, sections: false, after: null })
     expect(firstTabOf({ first_tab: { label: ' Details ', sections: true } })).toEqual({
       label: 'Details',
-      sections: true
+      sections: true,
+      after: null
     })
-    expect(firstTabOf('{"first_tab":{"sections":true}}')).toEqual({ label: null, sections: true })
-    expect(firstTabOf({ first_tab: { label: 3, sections: 'yes' } })).toEqual({
+    expect(firstTabOf('{"first_tab":{"sections":true}}')).toEqual({
       label: null,
-      sections: false
+      sections: true,
+      after: null
     })
+    expect(firstTabOf({ first_tab: { label: 3, sections: 'yes', after: 4 } })).toEqual({
+      label: null,
+      sections: false,
+      after: null
+    })
+    expect(firstTabOf({ first_tab: { after: 'overview_tab' } }).after).toBe('overview_tab')
   })
 
   it('writes only what differs from today and keeps every other key', () => {
@@ -396,5 +529,19 @@ describe('firstTabOf / firstTabPatch', () => {
     expect(firstTabPatch({ first_tab: { label: 'x' } }, { label: '', sections: false })).toEqual({
       conditions: null
     })
+    // `after` alone is kept; clearing it drops it.
+    expect(firstTabPatch(null, { label: null, sections: false, after: 'ov' })).toEqual({
+      conditions: { first_tab: { after: 'ov' } }
+    })
+    expect(
+      firstTabPatch(
+        { first_tab: { after: 'ov', sections: true } },
+        {
+          label: null,
+          sections: true,
+          after: null
+        }
+      )
+    ).toEqual({ conditions: { first_tab: { sections: true } } })
   })
 })

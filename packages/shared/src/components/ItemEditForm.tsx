@@ -119,7 +119,12 @@ import {
 } from '../lib/header-strip'
 import { type LayoutGrantFlags, layoutGrantedTools } from '../lib/layout-grants'
 import { formLocale, translateFieldRow, translateGroup } from '../lib/layout-i18n'
-import { currentViewport, firstTabOf, quietHiddenSectionsOf } from '../lib/layout-resolve'
+import {
+  currentViewport,
+  firstTabOf,
+  placeFirstTab,
+  quietHiddenSectionsOf
+} from '../lib/layout-resolve'
 import { extSlotKey } from '../lib/layout-slots'
 import { useLeaveLinkGuard } from '../lib/leave-guard'
 import { LineLockContext } from '../lib/line-locks'
@@ -390,6 +395,7 @@ import {
   fieldCounterError,
   fieldIsRecommended,
   isDisplayFormulaRow,
+  isHostBlockField,
   missingRecommended,
   placementBehaviourNeeds,
   placementFieldText,
@@ -995,6 +1001,9 @@ export interface ItemEditFormProps {
   hideHelpVideoButton?: boolean
   extraBottomContent?: ReactNode
   onHeaderWidgets?: (widgets: HeaderWidgetInfo[]) => void
+  /** The placements (field names) of the form this record resolved to, once it has; [] when
+   *  it has none. A host keeps its own panels while the form does not place its blocks. */
+  onLayoutFields?: (fields: string[]) => void
   /** Open the new-record form on a stored document proposal (`?autofill=<id>`
    *  from a list's "New from document…" or the ready notification). */
   autofillProposalId?: string | null
@@ -2251,6 +2260,7 @@ function ItemEditFormView({
   hideHelpVideoButton = false,
   extraBottomContent,
   onHeaderWidgets,
+  onLayoutFields,
   autofillProposalId,
   onAutofillConsumed,
   initialImportResult,
@@ -8639,11 +8649,18 @@ function ItemEditFormView({
     // In steps mode, sectionGroups float above/below steps as panels — only add __general__ for ungrouped fields.
     // In tab mode, sectionGroups belong inside the __general__ tab (with first_tab.sections
     // it also holds every panel, so it is always there).
-    if (isStepsMode ? ungroupedFields.length > 0 : firstTabSections || sectionGroups.length > 0)
-      steps.push({ key: '__general__', label: generalLabel })
+    const hasGeneral = isStepsMode
+      ? ungroupedFields.length > 0
+      : firstTabSections || sectionGroups.length > 0
     for (const g of tabGroups) steps.push({ key: g.key, label: g.label })
-    return steps
+    // first_tab.after: tab mode may put the first tab after another (an Overview tab leads).
+    return placeFirstTab(
+      steps,
+      hasGeneral ? { key: '__general__', label: generalLabel } : null,
+      isStepsMode ? null : firstTab.after
+    )
   }, [
+    firstTab.after,
     hasTabs,
     sectionGroups,
     tabGroups,
@@ -8784,7 +8801,8 @@ function ItemEditFormView({
   // record opens (EFP bids: Details, never the Lines tab left open last time); only an
   // explicit ?step= picks another tab. Other layouts keep the remembered tab. Once per
   // record, before paint, so the remembered tab never flashes.
-  const opensOnFirstTab = hasTabs && !isStepsMode && (firstTab.sections || !!firstTab.label)
+  const opensOnFirstTab =
+    hasTabs && !isStepsMode && (firstTab.sections || !!firstTab.label || !!firstTab.after)
   const firstTabOpenedForRef = useRef<string | null>(null)
   useLayoutEffect(() => {
     if (!opensOnFirstTab || designOn || allSteps.length === 0) return
@@ -9619,6 +9637,18 @@ function ItemEditFormView({
     if (!onHeaderWidgets) return
     onHeaderWidgets(headerWidgets)
   }, [headerWidgets, onHeaderWidgets])
+
+  // onLayoutFields: once the form is known (undefined = still asking), what it places.
+  const layoutFieldsKey =
+    designOn || fetchedLayoutData !== undefined
+      ? [...new Set((activeLayoutData?.assignments ?? []).map((a) => a.field))].sort().join('\n')
+      : null
+  const onLayoutFieldsRef = useRef(onLayoutFields)
+  onLayoutFieldsRef.current = onLayoutFields
+  useEffect(() => {
+    if (layoutFieldsKey == null) return
+    onLayoutFieldsRef.current?.(layoutFieldsKey ? layoutFieldsKey.split('\n') : [])
+  }, [layoutFieldsKey])
 
   const sectionOrder = useMemo(() => {
     const isVisible = (a: SlotAssignment | undefined) =>
@@ -13779,10 +13809,21 @@ function ItemEditFormView({
       tabItems.push({ _k: ws.field, sort: ws.sort, _t: 'widget' as const, slot: ws })
     }
     tabItems.sort((a, b) => a.sort - b.sort)
+    // A tab holding only host blocks (whole panels the host draws, each its own card) skips
+    // the pane's card, so a panel never sits in a card inside a card. Design keeps the frame.
+    const onlyBlocks =
+      !designOn &&
+      tabItems.length > 0 &&
+      tabItems.every((i) => i._t === 'field' && isHostBlockField(i.f.field))
     return (
       <div
         key={activeTab}
-        className='nvr-tab-enter rounded-xl border border-slate-200 bg-white px-5 py-5'
+        data-tab-pane={tabKey}
+        className={
+          onlyBlocks
+            ? 'nvr-tab-enter'
+            : 'nvr-tab-enter rounded-xl border border-slate-200 bg-white px-5 py-5'
+        }
       >
         {/* Design: the pane takes its tab's fields ("General" in tab mode mixes
             Ungrouped and sections, so it is not one drop target). */}
@@ -13970,12 +14011,13 @@ function ItemEditFormView({
     ) : null
 
   function renderTabMode() {
-    const tabStripItems = [
-      ...(firstTabSections || sectionGroups.length > 0
-        ? [{ key: '__general__', label: generalLabel }]
-        : []),
-      ...tabGroups.map((g) => ({ key: g.key, label: g.label }))
-    ]
+    const tabStripItems = placeFirstTab(
+      tabGroups.map((g) => ({ key: g.key, label: g.label })),
+      firstTabSections || sectionGroups.length > 0
+        ? { key: '__general__', label: generalLabel }
+        : null,
+      firstTab.after
+    )
     // first_tab.sections: everything that is not a loose tab (sections, containers,
     // Ungrouped) lives on the first tab, so its errors dot that tab. A loose tab a
     // show-when rule hides right now is still a tab, never the first tab.

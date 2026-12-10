@@ -45,6 +45,7 @@ import { FoldArea, RowGroupCell, rowMemberField } from './form-structure-ui'
 import { applyDisplayTemplate, resolveColSpan, useContainerWidth } from './helpers'
 import { SectionIntro } from './LayoutContentBlock'
 import { invalidateM2MFor } from './m2m-invalidate'
+import { isHostBlockField } from './placement-behaviour'
 import { groupSectionPropsEqual } from './render-stability'
 import { SectionPresence } from './SectionPresence'
 import { SwapToggleChips } from './SwapToggleChips'
@@ -1370,15 +1371,26 @@ export const GroupSection = memo(function GroupSection({
 
   const hiddenInDesign = (f: CMSField) =>
     showHidden && (f.hidden || !(visibleFields.has(f.field) || !visibleFields.size))
+  // A section holding only host blocks (whole panels the host draws, each its own card) keeps
+  // its title row but drops its own card, so a panel never sits in a card inside a card.
+  // Design keeps the card (a drop target).
+  const blocksOnly =
+    !design &&
+    groupWidgets.length === 0 &&
+    visibleFields_.length > 0 &&
+    visibleFields_.every((f) => isHostBlockField(f.field))
 
   return (
     <div
       data-loads-on-open={deferred ? '' : undefined}
       data-section-key={group.key}
       data-collapsed={collapsed ? '' : undefined}
+      data-blocks-only={blocksOnly ? '' : undefined}
       className={cn(
-        'nvr-section-enter rounded-xl border border-slate-200 bg-white dark:bg-card dark:border-border',
-        displayOnly && 'bg-slate-50/60 dark:bg-slate-900/20',
+        blocksOnly
+          ? 'nvr-section-enter'
+          : 'nvr-section-enter rounded-xl border border-slate-200 bg-white dark:bg-card dark:border-border',
+        displayOnly && !blocksOnly && 'bg-slate-50/60 dark:bg-slate-900/20',
         hiddenWhenEmpty && 'hidden'
       )}
       onPointerDownCapture={(e) => {
@@ -1400,6 +1412,7 @@ export const GroupSection = memo(function GroupSection({
           data-design-group-header={design ? '' : undefined}
           className={cn(
             'flex w-full items-center gap-2 px-5 py-3 text-left hover:bg-slate-50/50 dark:hover:bg-white/[0.02] rounded-t-xl',
+            blocksOnly && 'rounded-lg px-1 py-2',
             // Round the bottom only when nothing renders below the header — an
             // expanded body (or collapsed summary strip) square-joins it, and a
             // rounded hover overlay would leave see-through notches at the seam.
@@ -1486,7 +1499,11 @@ export const GroupSection = memo(function GroupSection({
       {!collapsed && (
         <div
           data-section-body=''
-          className='nvr-expand-in border-t border-slate-100 px-5 py-4 dark:border-border/60'
+          className={
+            blocksOnly
+              ? 'nvr-expand-in'
+              : 'nvr-expand-in border-t border-slate-100 px-5 py-4 dark:border-border/60'
+          }
         >
           {!displayOnly && <SectionIntro group={group} className='mb-3' />}
           {(() => {

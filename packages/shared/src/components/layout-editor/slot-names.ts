@@ -1,3 +1,4 @@
+import { getHostDisplayOptions } from '../../lib/host-displays'
 import { titleCase } from '../../lib/utils'
 
 // Plain names for the slot and panel keys (`__pipeline__`, `__ext_x__`,
@@ -21,5 +22,8 @@ export function slotName(field: string): string {
   const ext = field.match(/^__ext_([a-z][a-z0-9-]*)__$/)
   if (ext) return titleCase(ext[1].replace(/-/g, '_'))
   if (/^__widget_\d+__$/.test(field)) return 'Widget'
+  // A host app's display or block (`__host_<key>__`): the name it registered.
+  const host = field.match(/^__host_([a-z0-9_-]{1,40})__$/)
+  if (host) return getHostDisplayOptions(host[1])?.label ?? titleCase(host[1].replace(/-/g, '_'))
   return titleCase(field.replace(/^_+|_+$/g, ''))
 }

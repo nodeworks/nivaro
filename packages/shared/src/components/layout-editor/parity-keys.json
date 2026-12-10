@@ -288,6 +288,15 @@
     "layout_types": ["grouped", "addendum"]
   },
   {
+    "key": "layout.first_tab_after",
+    "label": "Tab mode: the tab the first tab follows (conditions.first_tab.after)",
+    "home": "form_settings",
+    "tab_or_section": "How it's laid out",
+    "scope": "form",
+    "status": "add",
+    "layout_types": ["grouped", "addendum"]
+  },
+  {
     "key": "layout.validate_before_next",
     "label": "Validate each step before Next",
     "home": "form_settings",

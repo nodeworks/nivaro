@@ -4,6 +4,7 @@ import { type ReactNode, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { useNivaroClient } from '../../context'
 import { get } from '../../lib/commands'
+import { listHostDisplays } from '../../lib/host-displays'
 import {
   HEADER_GROUP_KEY,
   isCanvasSlot,
@@ -319,6 +320,18 @@ export function AddPanel({
     to === 'header' ? s === '__owners__' : true
   )
   const slotRows = slots.filter((s) => matches(slotName(s), SLOT_HINTS[s]))
+  // What the app hosting this editor registered (host displays and blocks): placed into the
+  // selected section or tab like a field. A block takes the full width.
+  const hostRows =
+    to === 'form'
+      ? listHostDisplays()
+          .map((h) => ({
+            ...h,
+            field: `__host_${h.key}__`,
+            title: h.label ?? slotName(`__host_${h.key}__`)
+          }))
+          .filter((h) => matches(h.title, h.hint ?? h.key))
+      : []
   const widgetRows = widgets.filter((w) => matches(w.name, w.widget_type))
   const section = sectionOp(bundle, selected)
   const sectionLabel = section.op === 'group_create' ? section.label.replace(/^New /, '') : ''
@@ -583,6 +596,23 @@ export function AddPanel({
             aside={on ? <OnForm>on this form</OnForm> : null}
             onClick={() => pick(s, slotName(s), patch)}
             drag={s === '__subtitle__' ? null : dragOf(s, slotName(s), on)}
+          />
+        )
+      })}
+
+      {hostRows.length > 0 && <p className={head}>From this app</p>}
+      {hostRows.map((h) => {
+        const on = inBody(h.field)
+        const patch: PlacementPatch | undefined = h.block ? { col_span: 12 } : undefined
+        return (
+          <Row
+            key={h.field}
+            title={h.title}
+            sub={h.hint ?? (h.block ? 'Panel' : 'Value')}
+            attrs={{ 'data-add-host': h.key, 'data-on-form': on ? 'true' : undefined }}
+            aside={on ? <OnForm>on this form</OnForm> : null}
+            onClick={() => pick(h.field, h.title, patch)}
+            drag={dragOf(h.field, h.title, on, patch)}
           />
         )
       })}

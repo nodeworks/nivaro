@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
   Sparkles
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useNivaroClient, useParentDraft } from '../../context'
@@ -66,12 +66,14 @@ import {
   FieldCounter,
   fieldCounterConfig,
   fieldIsRecommended,
+  HostBlock,
   HostDisplayValue,
   isDisplayFormulaRow,
   isHostDisplayRow,
   placementFieldText,
   RecommendedMarker,
   RepeatLastButton,
+  useIsHostBlock,
   usePlacementTextContext
 } from './placement-behaviour'
 import { RemoteChangeMark, RemoteConflictNotice } from './RemoteChangeUi'
@@ -612,7 +614,7 @@ function FieldWatchButton({
  *  reasons that change nothing a row shows (presence, lock polls, save
  *  state), and every prop it passes is kept stable for that. A row still
  *  re-renders on every draft change through ParentDraftContext. */
-export const FieldRow = memo(function FieldRow({
+function FieldRowBody({
   field,
   draft,
   onChange,
@@ -1603,6 +1605,22 @@ export const FieldRow = memo(function FieldRow({
       )}
     </div>
   )
+}
+
+/** A row of the form. A host BLOCK placement (a whole panel the host app draws) skips the
+ *  field chrome: no label row, menu or input, only the panel across its section or tab. */
+export const FieldRow = memo(function FieldRow(props: ComponentProps<typeof FieldRowBody>) {
+  const block = useIsHostBlock(props.field.field)
+  if (block)
+    return (
+      <HostBlock
+        field={props.field.field}
+        draft={props.draft}
+        itemId={props.itemId ?? null}
+        collection={props.collection}
+      />
+    )
+  return <FieldRowBody {...props} />
 })
 
 // ─── re-export getColSpanClass for GroupSection usage ─────────────────────────

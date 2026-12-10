@@ -41,6 +41,7 @@ import { isNamelessLabel, NAMELESS_LABEL } from './item-edit/option-disambiguate
 import { PersonalDefaultMark } from './item-edit/PersonalDefaultControl'
 import {
   evaluateDisplayFormula,
+  isHostBlockField,
   useHostDisplay,
   usePlacementTextContext
 } from './item-edit/placement-behaviour'
@@ -1490,7 +1491,8 @@ function RecordReadViewBody({
     (a) =>
       (!a.field.startsWith('__') ||
         isDisplayFormulaField(a.field) ||
-        isHostDisplayField(a.field)) &&
+        // A host block (a whole panel the host draws on the form) has no read-view face.
+        (isHostDisplayField(a.field) && !isHostBlockField(a.field))) &&
       (showAll || !isHiddenAssignment(a))
   )
   // Widget slots (statistics / query tables) render in read views too — the

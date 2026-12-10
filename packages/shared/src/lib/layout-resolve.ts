@@ -213,9 +213,13 @@ export interface FirstTab {
   label: string | null
   /** The first tab renders the section cards and panels as section mode does. */
   sections: boolean
+  /** The loose tab it follows (its group key); null = it leads the strip. A key no tab
+   *  carries (a renamed or removed tab) leaves it first. */
+  after?: string | null
 }
 
 export const FIRST_TAB_LABEL_MAX = 60
+export const FIRST_TAB_AFTER_MAX = 100
 
 export function firstTabOf(conditions: unknown): FirstTab {
   const v = conditionsObject(conditionsObject(conditions)?.first_tab)
@@ -223,15 +227,34 @@ export function firstTabOf(conditions: unknown): FirstTab {
     typeof v?.label === 'string' && v.label.trim()
       ? v.label.trim().slice(0, FIRST_TAB_LABEL_MAX)
       : null
-  return { label, sections: v?.sections === true }
+  const after =
+    typeof v?.after === 'string' && v.after.trim() && v.after.length <= FIRST_TAB_AFTER_MAX
+      ? v.after
+      : null
+  return { label, sections: v?.sections === true, after }
+}
+
+/** Tab mode's strip with the first tab placed: after the tab `after` names, else first. */
+export function placeFirstTab<T extends { key: string }>(
+  tabs: readonly T[],
+  first: T | null,
+  after: string | null | undefined
+): T[] {
+  if (!first) return [...tabs]
+  const at = after ? tabs.findIndex((t) => t.key === after) : -1
+  return [...tabs.slice(0, at + 1), first, ...tabs.slice(at + 1)]
 }
 
 /** The `conditions` patch for the first tab: only what differs from today is stored. */
 export function firstTabPatch(conditions: unknown, next: FirstTab) {
   const label = next.label?.trim().slice(0, FIRST_TAB_LABEL_MAX) || null
   const value =
-    label || next.sections
-      ? { ...(label ? { label } : {}), ...(next.sections ? { sections: true } : {}) }
+    label || next.sections || next.after
+      ? {
+          ...(label ? { label } : {}),
+          ...(next.sections ? { sections: true } : {}),
+          ...(next.after ? { after: next.after } : {})
+        }
       : null
   return { conditions: conditionsWithKey(conditions, 'first_tab', value) }
 }

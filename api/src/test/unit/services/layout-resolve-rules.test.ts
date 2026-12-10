@@ -147,6 +147,16 @@ describe('validateResolveConditions', () => {
     expect(await validateResolveConditions(q, 1, 'c', { first_tab: { sections: 'yes' } })).toMatch(
       /first_tab.sections/
     )
+    // after: the loose tab (group key) the first tab follows
+    expect(
+      await validateResolveConditions(q, 1, 'c', { first_tab: { after: 'overview_tab' } })
+    ).toBeNull()
+    expect(await validateResolveConditions(q, 1, 'c', { first_tab: { after: 3 } })).toMatch(
+      /first_tab.after/
+    )
+    expect(await validateResolveConditions(q, 1, 'c', { first_tab: { after: ' ' } })).toMatch(
+      /first_tab.after/
+    )
   })
   it('needs a freeze reason', async () => {
     const q = stubQ({})

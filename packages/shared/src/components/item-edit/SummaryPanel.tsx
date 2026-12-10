@@ -17,7 +17,7 @@ import {
 } from './helpers'
 import { m2mIdKey, resolveM2MRelatedCollection } from './M2MCombobox'
 import type { M2MStagingCtx } from './M2MStagingContext'
-import { isHostDisplayRow, useHostDisplay } from './placement-behaviour'
+import { isHostBlockField, isHostDisplayRow, useHostDisplay } from './placement-behaviour'
 import { RelatedItemLabel } from './RelationCombobox'
 import type { CMSField, CMSRelation, FieldGroup, StepDef } from './types'
 
@@ -986,7 +986,14 @@ export function SummaryPanel({
         step.key === '__general__'
           ? [...ungroupedFields, ...sectionGroups.flatMap((g) => groupedMap[g.key] ?? [])]
           : (groupedMap[step.key] ?? [])
-      ).filter((f) => !f.hidden && !SYSTEM_FIELDS.has(f.field) && !SENTINEL_FIELDS.has(f.field))
+      ).filter(
+        (f) =>
+          !f.hidden &&
+          !SYSTEM_FIELDS.has(f.field) &&
+          !SENTINEL_FIELDS.has(f.field) &&
+          // A host block is a whole panel, not a value: never a Summary row.
+          !isHostBlockField(f.field)
+      )
       return { step, fields }
     })
     .filter((s) => s.fields.length > 0)

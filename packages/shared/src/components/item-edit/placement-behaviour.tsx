@@ -5,7 +5,12 @@ import { useNivaroClient } from '../../context'
 import { get } from '../../lib/commands'
 import { toastError } from '../../lib/error-toast'
 import { evaluateExpression, parseExpression, readPath } from '../../lib/expression'
-import { getHostDisplay, hostDisplaysVersion, subscribeHostDisplays } from '../../lib/host-displays'
+import {
+  getHostDisplay,
+  getHostDisplayOptions,
+  hostDisplaysVersion,
+  subscribeHostDisplays
+} from '../../lib/host-displays'
 import {
   type CounterConfig,
   confirmChangeApplies,
@@ -129,6 +134,42 @@ export function isHostDisplayRow(f: Pick<CMSField, 'field' | 'interface'>): bool
 export function useHostDisplay(field: string) {
   useSyncExternalStore(subscribeHostDisplays, hostDisplaysVersion, hostDisplaysVersion)
   return getHostDisplay(hostDisplayKey(field))
+}
+
+/** A host BLOCK placement (no hook: lists that leave blocks out, as the read view does). */
+export function isHostBlockField(field: string): boolean {
+  return getHostDisplayOptions(hostDisplayKey(field))?.block === true
+}
+
+/** Whether this placement is a host BLOCK (a whole panel), redrawn on a late registration. */
+export function useIsHostBlock(field: string): boolean {
+  useSyncExternalStore(subscribeHostDisplays, hostDisplaysVersion, hostDisplaysVersion)
+  const key = hostDisplayKey(field)
+  return key != null && getHostDisplayOptions(key)?.block === true
+}
+
+/**
+ * A host block on the form or the read view: the host's panel, bare across its section or
+ * tab (no label row, no input box). `data-field` keeps it a layout-editor target.
+ */
+export function HostBlock({
+  field,
+  draft,
+  itemId,
+  collection
+}: {
+  field: string
+  draft: Record<string, unknown>
+  itemId: string | null
+  collection: string
+}) {
+  const Host = useHostDisplay(field)
+  if (!Host) return null
+  return (
+    <div data-field={field} data-host-block={field} className='min-w-0'>
+      <Host draft={draft} itemId={itemId} collection={collection} field={field} />
+    </div>
+  )
 }
 
 /**

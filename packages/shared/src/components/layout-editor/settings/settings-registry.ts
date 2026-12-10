@@ -173,6 +173,15 @@ export const SETTINGS: SettingDef[] = [
     keywords: 'general tab sections cards panels notes slots first_tab'
   },
   {
+    key: 'layout.first_tab_after',
+    section: 'layout',
+    label: 'First tab goes after',
+    effect:
+      'Where the first tab sits in the strip: first, or after another tab (an Overview tab can then lead). The form opens on whichever tab leads.',
+    types: ['grouped', 'addendum'],
+    keywords: 'general tab order position move after first_tab'
+  },
+  {
     key: 'layout.validate_before_next',
     section: 'layout',
     label: 'Check each step before Next',

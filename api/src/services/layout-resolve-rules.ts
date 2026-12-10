@@ -25,8 +25,9 @@ import { currentTimezone, dayInZone } from './liquid-dates.js'
  *    widgets wait until someone opens the section (the record page reads it).
  *  - `quiet_hidden_sections` (#3228) — section/step keys that vanish without the
  *    "Shows when …" line while their show-when rule hides them (the hint is on by default).
- *  - `first_tab` {label?, sections?} — tab mode's first tab: its name (else "General")
- *    and whether it keeps the section cards and panels (the record page reads it).
+ *  - `first_tab` {label?, sections?, after?} — tab mode's first tab: its name (else "General"),
+ *    whether it keeps the section cards and panels, and the loose tab (group key) it follows
+ *    (else it leads the strip). The record page reads it.
  */
 
 export interface ActiveWindow {
@@ -271,6 +272,8 @@ export async function validateResolveConditions(
       return `conditions.first_tab.label must be a name of at most ${FIRST_TAB_LABEL_MAX} characters`
     if (t.sections != null && typeof t.sections !== 'boolean')
       return 'conditions.first_tab.sections must be true or false'
+    if (t.after != null && (typeof t.after !== 'string' || !t.after.trim() || t.after.length > 100))
+      return 'conditions.first_tab.after must be the key of a tab'
   }
   if (c.lazy_sections != null) {
     if (
