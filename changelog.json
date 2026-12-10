@@ -1,10 +1,35 @@
 {
-  "generated_at": "2026-12-10T00:21:12.812Z",
+  "generated_at": "2026-12-10T14:01:20.334Z",
   "releases": [
+    {
+      "version": "0.3.270",
+      "tag": "v0.3.270",
+      "date": "2026-12-10T09:00:58-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "owner-matrix",
+              "text": "copied owners land under the target's own zone and project type",
+              "hash": "6fe0b3716"
+            },
+            {
+              "section": "Fixed",
+              "scope": "infra-drift",
+              "text": "never check another environment's stack on this instance's own host",
+              "hash": "f451f3051"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.269",
       "tag": "v0.3.269",
-      "date": "2026-12-09T19:20:51-05:00",
+      "date": "2026-12-09T19:21:12-05:00",
       "sections": [
         {
           "label": "Added",
