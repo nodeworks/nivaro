@@ -10,6 +10,8 @@ import {
   erpActionTimeoutMs,
   isUnansweredStale,
   MAX_SEND_TIMEOUT_MS,
+  pushKeyOf,
+  samePush,
   sendingLabel,
   staleUnansweredSends,
   unansweredHold,
@@ -139,6 +141,87 @@ describe('unansweredHold', () => {
     expect(hold?.reason).toMatch(
       /^An earlier send to MDSi is still waiting for its answer \(started \d+ seconds ago\)\. Wait for it to finish\.$/
     )
+  })
+})
+
+describe('push keys: two pushes on one endpoint never hold each other', () => {
+  // Prod 2026-12-10: a transition's comment went to MWF as a note message (efp_message) a
+  // second before the transition's own state push (efp_state), both POST /update_workflow.php;
+  // the state push read the note's `sending` row as "Approve is still being sent", skipped,
+  // and MWF never got the state (obligation overdue on 10 workflows).
+  const mwf = {
+    collection: 'workflows',
+    item: '373450',
+    apiId: 1,
+    endpointPath: '/update_workflow.php'
+  }
+  const sendingRow = (push_key?: string) => {
+    const created = new Date(Date.now() - 1_000)
+    return {
+      id: 7758,
+      external_api: 1,
+      created_at: created,
+      api_name: 'MWF',
+      payload: JSON.stringify({
+        endpoint_path: '/update_workflow.php',
+        answer_by: new Date(created.getTime() + 70_000).toISOString(),
+        ...(push_key ? { push_key } : {})
+      })
+    }
+  }
+
+  it('reads the stored push key; none or unreadable = null', () => {
+    expect(pushKeyOf(JSON.stringify({ push_key: 'ext:MWF note message' }))).toBe(
+      'ext:MWF note message'
+    )
+    expect(pushKeyOf(JSON.stringify({ endpoint_path: '/x' }))).toBeNull()
+    expect(pushKeyOf('not json')).toBeNull()
+    expect(pushKeyOf(null)).toBeNull()
+  })
+
+  it('unknown on either side counts as the same push (old rows hold as before)', () => {
+    expect(samePush(null, 'template:mwf-workflow-status')).toBe(true)
+    expect(samePush('ext:MWF note message', null)).toBe(true)
+    expect(samePush('a', 'a')).toBe(true)
+    expect(samePush('ext:MWF note message', 'template:mwf-workflow-status')).toBe(false)
+  })
+
+  it('a note message in flight does not hold the state push', async () => {
+    vi.mocked(db).mockImplementation((() => reads([sendingRow('ext:MWF note message')])) as never)
+    expect(
+      await unansweredHold({
+        ...mwf,
+        pushKey: 'template:mwf-workflow-status',
+        moveLabel: 'Approve'
+      })
+    ).toBeNull()
+  })
+
+  it('the same push in flight still holds it', async () => {
+    vi.mocked(db).mockImplementation((() =>
+      reads([sendingRow('template:mwf-workflow-status')])) as never)
+    const hold = await unansweredHold({
+      ...mwf,
+      pushKey: 'template:mwf-workflow-status',
+      moveLabel: 'Approve'
+    })
+    expect(hold?.reason).toMatch(/^Approve is still being sent to MWF/)
+  })
+
+  it('a row from before push keys holds every send to its endpoint', async () => {
+    vi.mocked(db).mockImplementation((() => reads([sendingRow()])) as never)
+    expect(
+      await unansweredHold({
+        ...mwf,
+        pushKey: 'template:mwf-workflow-status',
+        moveLabel: 'Approve'
+      })
+    ).not.toBeNull()
+  })
+
+  it('a send without a key (an order) is held by any send to its endpoint', async () => {
+    vi.mocked(db).mockImplementation((() => reads([sendingRow('ext:MWF note message')])) as never)
+    expect(await unansweredHold({ ...mwf, moveLabel: 'Approve' })).not.toBeNull()
   })
 })
 

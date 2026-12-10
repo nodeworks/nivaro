@@ -98,6 +98,26 @@ interface SendingRow {
   api_name?: string | null
 }
 
+/**
+ * Which push a stored request belongs to (`push_key` in the stored payload): two pushes that
+ * share an endpoint (MWF's state update and its note message both POST /update_workflow.php)
+ * are different sends, and one never holds the other. Rows written before push_key was stored
+ * have none and hold every send to their endpoint, as before.
+ */
+export function pushKeyOf(payload: string | null | undefined): string | null {
+  try {
+    const p = payload ? (JSON.parse(payload) as { push_key?: unknown }) : null
+    return typeof p?.push_key === 'string' && p.push_key !== '' ? p.push_key : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether a stored row and a send are the same push: unknown on either side = the same. */
+export function samePush(rowKey: string | null, sendKey: string | null | undefined): boolean {
+  return !rowKey || !sendKey || rowKey === sendKey
+}
+
 function endpointOf(payload: string | null): string | null {
   try {
     const p = payload ? (JSON.parse(payload) as { endpoint_path?: unknown }) : null
@@ -177,13 +197,15 @@ interface SendKey {
   item: string
   apiId: number
   endpointPath: string
+  /** The push being sent (see pushKeyOf); null/absent = held by every send to the endpoint. */
+  pushKey?: string | null
   /** Rows the caller began itself (a run's own unfinished row never holds it). */
   ignoreIds?: ReadonlySet<number>
   now?: number
 }
 
 /**
- * The newest unanswered send of THIS push (same API, same endpoint) on a record,
+ * The newest unanswered send of THIS push (same API, same endpoint, same push key) on a record,
  * other than `ignoreIds`. Null = nothing holds the send. Throws
  * UnansweredCheckError when the table cannot be read: the caller decides whether
  * not knowing means wait (a blocking order, a person's resend) or go on.
@@ -199,6 +221,7 @@ export async function findUnansweredSendStrict(opts: SendKey): Promise<Unanswere
   for (const row of rows) {
     if (opts.ignoreIds?.has(Number(row.id))) continue
     if (endpointOf(row.payload) !== opts.endpointPath) continue
+    if (!samePush(pushKeyOf(row.payload), opts.pushKey)) continue
     return toUnanswered(row, now)
   }
   return null

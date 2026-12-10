@@ -1094,6 +1094,9 @@ export interface ExtensionContext {
       api: string | number
       endpointPath: string
       moveLabel?: string | null
+      /** Which push this is: only an unanswered send of the same push key holds it. Absent =
+       *  held by every send to the endpoint (an older core ignores it the same way). */
+      pushKey?: string | null
     }): Promise<{ reason: string; stale: boolean | null; checkFailed: boolean } | null>
     /**
      * Write the submission row BEFORE the call (status `sending`, answer_by = now + `timeoutMs`
@@ -1110,6 +1113,8 @@ export interface ExtensionContext {
       body: Record<string, unknown>
       timeoutMs: number
       blocking?: boolean
+      /** Stored with the row (see holdSend's pushKey). */
+      pushKey?: string | null
       requestedBy?: string | null
       requestedVia?: string | null
     }): Promise<number | null>

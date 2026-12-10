@@ -28,6 +28,8 @@ export interface BeginSendInput {
   timeoutMs: number
   /** An order-creating push: the stale-send alert ranks it highest. */
   blocking?: boolean
+  /** Which push this is: only an unanswered send of the same push key holds it (erp-unanswered.ts). */
+  pushKey?: string | null
   requestedBy?: string | null
   /** transition | auto-transition | flow | item-action | retry | resend | cron | api */
   requestedVia?: string | null
@@ -53,6 +55,8 @@ export interface HoldSendInput {
   endpointPath: string
   /** The move this push belongs to, named in the "still being sent" sentence. */
   moveLabel?: string | null
+  /** Which push this is (see BeginSendInput.pushKey). */
+  pushKey?: string | null
 }
 
 async function apiOf(api: string | number): Promise<{ id: number; name: string } | null> {
@@ -83,7 +87,8 @@ export function extensionSendMembers() {
         body: o.body,
         answerBy: answerByFor(new Date(), Math.max(0, Number(o.timeoutMs) || 0)),
         who: { by: o.requestedBy ?? null, via: via(o.requestedVia) },
-        blocking: o.blocking === true
+        blocking: o.blocking === true,
+        pushKey: o.pushKey ? `ext:${o.pushKey}` : null
       })
     },
     finishSend: async (id: number, o: FinishSendInput): Promise<boolean> => {
@@ -114,6 +119,7 @@ export function extensionSendMembers() {
         item: String(o.item),
         apiId: api.id,
         endpointPath: o.endpointPath,
+        pushKey: o.pushKey ? `ext:${o.pushKey}` : null,
         moveLabel: o.moveLabel ?? null
       })
       return hold

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { db } from '../db/index.js'
 import {
   type ActionWritePath,
@@ -651,6 +652,20 @@ export async function resolveExternalApiId(ref: number | string): Promise<number
 // ─── Payload body (inline Liquid or a saved payload template) ──────────────────
 
 /** The saved payload template an action names, or null (blank / not a string = none). */
+/**
+ * The push key of a transition's erp_submit action (erp-unanswered.ts pushKeyOf): its saved
+ * payload template, else its inline template's hash. Two actions with the same body source are
+ * the same push; a different push to the same endpoint never holds it.
+ */
+export function transitionPushKey(action: Partial<TransitionActionDef>): string {
+  const key = templateKeyOf(action)
+  if (key) return `template:${key}`
+  return `inline:${createHash('sha1')
+    .update(String(action.payload_template ?? ''))
+    .digest('hex')
+    .slice(0, 16)}`
+}
+
 export function templateKeyOf(action: Partial<TransitionActionDef>): string | null {
   const k = action.payload_template_key
   return typeof k === 'string' && k.trim() !== '' ? k.trim() : null
@@ -1643,6 +1658,7 @@ export async function runTransitionActions(opts: {
         item: String(item),
         apiId,
         endpointPath: action.endpoint_path,
+        pushKey: transitionPushKey(action),
         ignoreIds: ownSends,
         moveLabel: opts.transition.label,
         user: acting.user
@@ -1730,7 +1746,8 @@ export async function runTransitionActions(opts: {
         answerBy: answerByFor(new Date(), timeoutMs),
         who,
         blocking: action.blocking === true,
-        split: group.split ? { key: group.split.key, suffix: group.split.suffix } : null
+        split: group.split ? { key: group.split.key, suffix: group.split.suffix } : null,
+        pushKey: transitionPushKey(action)
       })
       if (begunId != null) {
         ownSends.add(begunId)
@@ -2417,13 +2434,16 @@ export async function beginSubmission(opts: {
   blocking?: boolean
   /** A split push's group (erp-split.ts): a re-run skips a group the partner already has. */
   split?: { key: string | null; suffix: string } | null
+  /** Which push this is (erp-unanswered.ts pushKeyOf): stored so it holds only itself. */
+  pushKey?: string | null
 }): Promise<number | null> {
   try {
     const now = new Date()
     const { payload } = await storedRequest(opts.externalApi, opts.endpointPath, opts.body, {
       answer_by: opts.answerBy.toISOString(),
       ...(opts.blocking ? { blocking: true } : {}),
-      ...(opts.split ? { split: opts.split } : {})
+      ...(opts.split ? { split: opts.split } : {}),
+      ...(opts.pushKey ? { push_key: opts.pushKey } : {})
     })
     const requesterFields = await requesterInsertFields(
       'nivaro_erp_submissions',

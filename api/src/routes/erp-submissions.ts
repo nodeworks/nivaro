@@ -27,6 +27,7 @@ import {
   checkFailedReason,
   isUnansweredStale,
   payloadWithAnswerBy,
+  pushKeyOf,
   RESEND_TIMEOUT_MS,
   SENDING_STATUS,
   sendingLabel,
@@ -306,7 +307,7 @@ export async function retrySubmissionRow(
  */
 export async function startResend(
   row: Pick<ErpSubmissionRow, 'id' | 'external_api' | 'attempts'> &
-    Partial<Pick<ErpSubmissionRow, 'collection' | 'item'>>,
+    Partial<Pick<ErpSubmissionRow, 'collection' | 'item' | 'payload'>>,
   endpointPath: string
 ): Promise<void> {
   let where = row.collection != null && row.item != null ? row : null
@@ -322,6 +323,7 @@ export async function startResend(
     item: String(where.item),
     apiId: row.external_api,
     endpointPath,
+    pushKey: pushKeyOf(row.payload),
     ignoreIds: new Set([Number(row.id)])
   })
   if (hold) throw new UnansweredSendError(hold.reason)

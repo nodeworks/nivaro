@@ -124,7 +124,7 @@ vi.mock('../../../services/integration-obligations.js', async (importOriginal) =
 
 import { callExternalApi } from '../../../services/external-apis.js'
 import { resolveObligation } from '../../../services/integration-obligations.js'
-import { runTransitionActions } from '../../../services/workflow-actions.js'
+import { runTransitionActions, transitionPushKey } from '../../../services/workflow-actions.js'
 
 const NOW = new Date('2026-11-12T20:00:00Z')
 
@@ -354,5 +354,17 @@ describe('when the earlier sends cannot be read', () => {
     await run({ ...action, blocking: false })
     const last = store.seenDuringCall.at(-1) as Row
     expect(JSON.parse(String(last.payload)).blocking).toBeUndefined()
+  })
+})
+
+describe('transitionPushKey', () => {
+  it('names the saved payload template, else a hash of the inline template', () => {
+    expect(transitionPushKey({ payload_template_key: ' mwf-workflow-status ' })).toBe(
+      'template:mwf-workflow-status'
+    )
+    const a = transitionPushKey({ payload_template: '{"a":1}' })
+    expect(a).toMatch(/^inline:[0-9a-f]{16}$/)
+    expect(transitionPushKey({ payload_template: '{"a":1}' })).toBe(a)
+    expect(transitionPushKey({ payload_template: '{"a":2}' })).not.toBe(a)
   })
 })

@@ -33,6 +33,7 @@ import { hasResendableBody, NO_BODY } from './erp-resend-guard.js'
 import {
   answerByFor,
   payloadWithAnswerBy,
+  pushKeyOf,
   RESEND_TIMEOUT_MS,
   SENDING_STATUS,
   unansweredHold
@@ -253,6 +254,7 @@ async function resendSubmission(
     item: String(sub.item),
     apiId: sub.external_api,
     endpointPath: stored.endpoint_path,
+    pushKey: pushKeyOf(sub.payload),
     ignoreIds: new Set([submissionId])
   })
   if (hold) return { detail: hold.reason, code: 'unanswered' }
@@ -384,7 +386,8 @@ async function sendIntoNewRow(
     collection: identity.collection,
     item: String(identity.item),
     apiId: identity.external_api,
-    endpointPath: stored.endpoint_path
+    endpointPath: stored.endpoint_path,
+    pushKey: pushKeyOf(identity.payload)
   })
   if (hold) return { refused: hold.reason }
   const now = new Date()
