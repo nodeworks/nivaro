@@ -6,8 +6,17 @@ import { castDate } from '../db/sql-dialect.js'
 import { hasColumn } from '../lib/column-probe.js'
 import { requireAdmin } from '../middleware/authenticate.js'
 import { logActivity } from '../services/activity.js'
+import { activityLabelsFor, LABEL_LIMITS } from '../services/activity-readable.js'
 import type { JourneyLabel } from '../services/journey-labels.js'
 import { cleanAppLabel } from '../services/page-at.js'
+import {
+  loadPersonWeek,
+  readDayBlocked,
+  readDayComments,
+  readDayDownloads,
+  readDayEdits,
+  readDayQueries
+} from '../services/person-day-extra.js'
 import { frustrationForDay } from '../services/session-frustration.js'
 
 /**
@@ -262,6 +271,10 @@ export async function loadPersonDay(userId: string, w: DayWindow, app?: string) 
   }
 
   const readTransitions = async () => {
+    const [withChain, withOrigin] = await Promise.all([
+      hasColumn('nivaro_workflow_history', 'chain_id'),
+      hasColumn('nivaro_workflow_history', 'origin')
+    ])
     const rows = (await db('nivaro_workflow_history as h')
       .join('nivaro_workflow_instances as i', 'i.id', 'h.instance')
       .leftJoin('nivaro_workflow_states as fs', 'fs.id', 'h.from_state')
@@ -279,7 +292,9 @@ export async function loadPersonDay(userId: string, w: DayWindow, app?: string) 
         'i.item',
         'fs.label as from_label',
         'ts.label as to_label',
-        'tr.label as transition_label'
+        'tr.label as transition_label',
+        ...(withChain ? ['h.chain_id'] : []),
+        ...(withOrigin ? ['h.origin'] : [])
       )) as Array<{
       id: number
       timestamp: Date
@@ -288,6 +303,8 @@ export async function loadPersonDay(userId: string, w: DayWindow, app?: string) 
       from_label: string | null
       to_label: string | null
       transition_label: string | null
+      chain_id?: string | null
+      origin?: string | null
     }>
     return rows.map((r) => ({
       id: Number(r.id),
@@ -296,7 +313,9 @@ export async function loadPersonDay(userId: string, w: DayWindow, app?: string) 
       item: String(r.item),
       from: r.from_label ?? null,
       to: r.to_label ?? null,
-      label: r.transition_label ?? null
+      label: r.transition_label ?? null,
+      chain: r.chain_id ?? null,
+      origin: r.origin ?? null
     }))
   }
 
@@ -346,12 +365,29 @@ export async function loadPersonDay(userId: string, w: DayWindow, app?: string) 
     return all.slice(0, DAY_CAPS.tasks)
   }
 
-  const [recordings, pages, requests, transitions, tasks] = await Promise.all([
+  const [
+    recordings,
+    pages,
+    requests,
+    transitions,
+    tasks,
+    edits,
+    comments,
+    downloads,
+    queries,
+    blocked
+  ] = await Promise.all([
     lane('recordings', readRecordings, DAY_CAPS.recordings),
     lane('pages', readPages, DAY_CAPS.pages),
     lane('requests', readRequests),
     lane('transitions', readTransitions, DAY_CAPS.transitions),
-    readTasks()
+    readTasks(),
+    // The rest of what they did (2026-12-10); each marks itself capped.
+    lane('edits', () => readDayEdits(userId, start, end, capped)),
+    lane('comments', () => readDayComments(userId, start, end, capped)),
+    lane('downloads', () => readDayDownloads(userId, start, end, capped)),
+    lane('queries', () => readDayQueries(userId, start, end, capped)),
+    lane('blocked', () => readDayBlocked(userId, start, end, capped))
   ])
   // #1388 — the day's worst frustration score; null when nothing was scored.
   const frustration = await frustrationForDay(userId, start, end).catch(() => null)
@@ -366,6 +402,11 @@ export async function loadPersonDay(userId: string, w: DayWindow, app?: string) 
     requests,
     transitions,
     tasks,
+    edits,
+    comments,
+    downloads,
+    queries,
+    blocked,
     frustration,
     capped: [...capped]
   }
@@ -489,6 +530,34 @@ export async function journeyRoutes(app: FastifyInstance) {
         labels.has(p.path) ? { ...p, label: labels.get(p.path) } : p
       )
     }
+    const refs = new Map<string, { collection: string; id: string }>()
+    const addRef = (c: string | null | undefined, id: string | null | undefined) => {
+      if (c && id != null && id !== '') refs.set(`${c}:${id}`, { collection: c, id: String(id) })
+    }
+    for (const t of data.transitions ?? []) addRef(t.collection, t.item)
+    for (const c of data.comments ?? []) addRef(c.collection, c.item)
+    for (const f of data.downloads ?? []) addRef(f.collection, f.item)
+    for (const t of data.tasks ?? []) addRef(t.collection, t.item)
+    for (const e of data.edits ?? []) addRef(e.collection, e.item)
+    for (const b of data.blocked ?? []) {
+      const m = /\/items\/([A-Za-z_]\w*)\/([^/?]+)/.exec(b.path)
+      if (m) addRef(m[1], decodeURIComponent(m[2]))
+    }
+    const refList = [...refs.values()].slice(0, LABEL_LIMITS.refs)
+    const labels =
+      refList.length && req.user
+        ? await activityLabelsFor(
+            req.user,
+            {
+              refs: refList,
+              collections: [...new Set(refList.map((r) => r.collection))].slice(
+                0,
+                LABEL_LIMITS.collections
+              )
+            },
+            { isAdmin: !!req.isAdmin }
+          ).catch(() => null)
+        : null
     void logActivity({
       action: 'person-day-read',
       user: req.user?.id,
@@ -497,8 +566,34 @@ export async function journeyRoutes(app: FastifyInstance) {
       comment: `Opened the day of ${w.date} (${fmtOffset(w.tzOffset)}) on the People page`,
       req
     })
-    return reply.send({ data })
+    return reply.send({
+      data: labels
+        ? { ...data, labels: { records: labels.records, collections: labels.collections } }
+        : data
+    })
   })
+
+  // GET /journeys/week/:id?end=YYYY-MM-DD&tz_offset= — the Day view's Week tab: seven days
+  // ending on `end` in the viewer's zone, requests per hour plus each day's moves and pages.
+  // Counts only, logged like a day read.
+  app.get<{ Params: { id: string }; Querystring: { end?: string; tz_offset?: string } }>(
+    '/week/:id',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      const w = dayWindow(req.query.end, req.query.tz_offset)
+      if ('error' in w) return reply.code(400).send({ error: w.error })
+      const data = await loadPersonWeek(req.params.id, w.date, w.tzOffset)
+      void logActivity({
+        action: 'person-day-read',
+        user: req.user?.id,
+        collection: 'nivaro_users',
+        item: req.params.id,
+        comment: `Opened the week ending ${w.date} (${fmtOffset(w.tzOffset)}) on the People page`,
+        req
+      })
+      return reply.send({ data })
+    }
+  )
 
   // GET /journeys/days/:id?app= — which days have data (for the day picker),
   // last 30; `apps` lists the front ends seen in that window (the app filter).

@@ -122,7 +122,7 @@ describe('DayTimelineCard', () => {
     const chip = host.querySelector<HTMLAnchorElement>('[data-day-frustration]')
     expect(chip?.textContent).toBe('Frustration 64')
     expect(chip?.getAttribute('href')).toBe('https://console.example/session-replays?recording=R1')
-    expect(chip?.getAttribute('title')).toMatch(
+    expect(chip?.getAttribute('data-tip')).toMatch(
       /worst of 2 sessions .*2 rage clicks, 1 client error/
     )
   })

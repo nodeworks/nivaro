@@ -187,20 +187,31 @@ export const peoplePageGuide: DocSection = {
     { type: 'h2', id: 'people-day', text: 'One day of one person' },
     {
       type: 'p',
-      text: 'Activity tab → Day (administrators): one date on one horizontal timeline in your own hours — session recordings, admin pages visited, requests per minute (red where they failed), workflow transitions, and tasks created or completed. It opens zoomed to the hours that had activity; "Whole day" shows all 24. Every mark opens its own thing: a recording plays in Session replays, a page opens that page, a request bar plays the recording that covers that minute at that moment, and a transition or task opens its record. A lane whose source is not on this instance (an older database, recordings off) is left out. Each day opened writes a `person-day-read` activity row (collection `nivaro_users`, item = the person), as reading the chat log does.'
+      text: 'Activity tab → Day (administrators): one date on one horizontal timeline in your own hours. Lanes: session recordings, pages visited, requests per minute (red where they failed), pipeline moves, record edits (created / changed / deleted; the automatic writes a move made fold into that move, and a bulk run folds into one mark), comments, file downloads, custom queries run, blocked actions (requests refused 401/403/409/422) and tasks created or completed. A lane whose source is not on this instance is left out; an empty point lane is hidden and still counted in the summary line. The "At work" strip shades the minutes with activity, and the summary says roughly how long they were active and idle. Hovering shows a card for that minute across every lane at once, named records included (names are read as you, so a record you cannot see stays unnamed). Several marks close together become a count bubble: click it to zoom to those minutes. Drag across the chart to zoom in, double-click to zoom out, Shift-click a mark (or Follow in the list) to fade everything but that record. "What they did" below lists the same events for the visible range, with lane switches. Week switches to a 7 × 24 grid of the week ending on the chosen day (darker = more going on); click an hour to open that day zoomed to it. ← → move a day (a week in Week), Esc clears the focus then the zoom, and the address keeps `?day=YYYY-MM-DD&at=HH:MM`, so a link opens the same view. Each day or week opened writes a `person-day-read` activity row (collection `nivaro_users`, item = the person), as reading the chat log does.'
     },
     {
       type: 'pre',
-      code: `GET /api/journeys/day/:userId?date=2026-10-10&tz_offset=-120     (admin)
+      code: `GET /api/journeys/day/:userId?date=2026-10-10&tz_offset=-120&app=     (admin)
   tz_offset = the viewer's getTimezoneOffset() at that local midnight; omitted → the server's zone
 → 200 { "data": { "date", "tz_offset", "day_start", "day_end",
                   "recordings": [{ "id", "app", "start", "end", "live" }] | null,
-                  "pages": [{ "path", "session_id", "start", "end", "duration_seconds" }] | null,
+                  "pages": [{ "path", "session_id", "start", "end", "duration_seconds", "app", "label" }] | null,
                   "requests": [{ "minute", "count", "errors" }] | null,
-                  "transitions": [{ "id", "at", "collection", "item", "from", "to", "label" }] | null,
+                  "transitions": [{ "id", "at", "collection", "item", "from", "to", "label", "chain", "origin" }] | null,
                   "tasks": [{ "id", "at", "kind": "created" | "completed", "title", "collection", "item" }] | null,
+                  "edits": [{ "id", "at", "action", "collection", "item", "group", "chain", "origin" }] | null,
+                  "comments": [{ "id", "at", "collection", "item", "field", "text" }] | null,
+                  "downloads": [{ "id", "at", "collection", "item", "name", "file" }] | null,
+                  "queries": [{ "id", "at", "query", "name" }] | null,
+                  "blocked": [{ "at", "method", "path", "status", "reason", "collection" }] | null,
+                  "frustration": { … } | null,
+                  "labels": { "records": { "<collection>:<id>": "name" | null }, "collections": { … } },
                   "capped": ["pages", ...] } }
-→ 400 date must be YYYY-MM-DD / a real calendar day; tz_offset must be whole minutes (clamped to ±14h)`
+→ 400 date must be YYYY-MM-DD / a real calendar day; tz_offset must be whole minutes (clamped to ±14h)
+
+GET /api/journeys/week/:userId?end=2026-10-10&tz_offset=-120     (admin)
+→ 200 { "data": [{ "date", "hours": [24 × requests], "activity": [24 × actions + moves + pages],
+                   "requests", "actions", "moves", "pages" }, … 7 days ending on end] }`
     },
     { type: 'h2', id: 'people-slow-screens', text: 'Slow screens' },
     {

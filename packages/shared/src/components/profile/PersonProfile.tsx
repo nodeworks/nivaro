@@ -6,6 +6,7 @@ import { PersonPermissions } from '../special-permissions/PersonPermissions'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { DayTimelineCard } from './DayTimeline'
 import { DelegationCard } from './DelegationCard'
+import { readDayLink } from './dayTimelineModel'
 import { MyDefaultsCard } from './MyDefaultsCard'
 import { PartnerVisibilityCard } from './PartnerVisibilityCard'
 import {
@@ -64,7 +65,10 @@ export function PersonProfile({
   const { data: profile, isLoading, isError } = usePersonProfile(userId)
   const invalidate = useInvalidatePerson(userId)
   const [tab, setTab] = useState<PersonProfileTab>(initialTab)
-  const [activityView, setActivityView] = useState<ActivityView>('feed')
+  // A shared Day link (?day=YYYY-MM-DD) opens on the Day view.
+  const [activityView, setActivityView] = useState<ActivityView>(() =>
+    typeof window !== 'undefined' && readDayLink(window.location.search).date ? 'day' : 'feed'
+  )
 
   if (isLoading || (!profile && !isError)) return <PersonSkeleton className={className} />
   if (!profile) {

@@ -42,7 +42,7 @@ export function SectionCard({
         className
       )}
     >
-      <header className='flex items-center gap-2 border-b border-slate-100 px-4 py-2.5 dark:border-border/60'>
+      <header className='flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-2.5 dark:border-border/60'>
         <span
           className={cn(
             'shrink-0',
