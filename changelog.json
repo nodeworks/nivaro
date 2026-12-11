@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-10T23:07:41.690Z",
+  "generated_at": "2026-12-11T00:38:28.046Z",
   "releases": [
+    {
+      "version": "0.3.274",
+      "tag": "v0.3.274",
+      "date": "2026-12-10T19:38:07-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "integrations",
+              "text": "unanswered-send guard holds only the same push",
+              "hash": "6d1175779"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "integrations",
+              "text": "stored erp request now carries its push_key",
+              "hash": "84caf1d74"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.273",
       "tag": "v0.3.273",
-      "date": "2026-12-10T18:07:22-05:00",
+      "date": "2026-12-10T18:07:41-05:00",
       "sections": [
         {
           "label": "Fixed",
