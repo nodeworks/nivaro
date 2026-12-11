@@ -301,7 +301,9 @@ describe('erp_submit — the stored REQUEST is scrubbed too (army v3 round 2)', 
     expect(stored).toEqual({
       endpoint_path: '/orders',
       body: { auth: 'S3CRET', note: 'open' },
-      secret_paths: []
+      secret_paths: [],
+      // Which push this is: only an unanswered send of the same push holds the next one.
+      push_key: expect.stringMatching(/^(template|inline):/)
     })
     // Written before the call: when it can no longer be answering (erp-unanswered.ts).
     expect(typeof answer_by).toBe('string')
