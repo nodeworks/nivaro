@@ -311,6 +311,7 @@ import {
   restorableLine,
   unsavedLineChanges
 } from './removed-line'
+import { sortRowsByField } from './row-sort'
 import { type GridSetAllConfig, normalizeSetAllRows, SetAllRowsButton } from './SetAllRowsButton'
 import { SplitLinesButton } from './SplitLinesButton'
 import type { CMSField, CMSRelation, NestedOps } from './types'
@@ -3268,18 +3269,9 @@ export function InlineTableField({
       sorted = [...sorted].sort((a, b) => getOrder(a) - getOrder(b))
     }
     if (sortField) {
-      sorted = [...sorted].sort((a, b) => {
-        const pe_a = isPendingMode ? pendingEdits.get(String(a.id)) : undefined
-        const pe_b = isPendingMode ? pendingEdits.get(String(b.id)) : undefined
-        const va = pe_a?.[sortField] ?? a[sortField]
-        const vb = pe_b?.[sortField] ?? b[sortField]
-        let cmp = 0
-        if (va == null && vb == null) cmp = 0
-        else if (va == null) cmp = 1
-        else if (vb == null) cmp = -1
-        else if (typeof va === 'number' && typeof vb === 'number') cmp = va - vb
-        else cmp = String(va).localeCompare(String(vb), undefined, { sensitivity: 'base' })
-        return sortDir === 'desc' ? -cmp : cmp
+      sorted = sortRowsByField(sorted, sortField, sortDir, (r, f) => {
+        const pe = isPendingMode ? pendingEdits.get(String(r.id)) : undefined
+        return pe?.[f] ?? r[f]
       })
     }
     if (sectionGroupBy && sectionValuesReady) {
@@ -10935,7 +10927,7 @@ export function InlineTableField({
                 const proposedIds = new Set(
                   entry.rows.filter((r) => r.id != null).map((r) => String(r.id))
                 )
-                const removedRows = baseList.filter(
+                const removedRows = sortRowsByField(baseList, sortField, sortDir).filter(
                   (r) => r.id != null && !proposedIds.has(String(r.id))
                 )
                 if (entry.rows.length === 0 && removedRows.length === 0)
@@ -10988,87 +10980,94 @@ export function InlineTableField({
                     </tr>
                   )
                 })
-                const proposedTrs = entry.rows.map((rawRow, ri) => {
-                  // Derived columns must be recomputed on BOTH sides before the
-                  // diff. An addendum that changes a quantity changes the line's
-                  // money too, and a reviewer reading a stale stored total would
-                  // approve a figure the save then recalculates to something else.
-                  // Proposed rows are stored WITHOUT their relation-path
-                  // columns (PO #, Qty Billed …) — those resolve by row id.
-                  const row = applyComputedFields(
-                    {
-                      ...rawRow,
-                      ...(rawRow.id != null ? (resolvedPathRows?.[String(rawRow.id)] ?? {}) : {})
-                    } as Record<string, unknown>,
-                    // A settled snapshot row IS what was stored — never re-derive it.
-                    entry.baseRows ? (rawRow as Record<string, unknown>) : undefined
-                  )
-                  const rawOrig =
-                    row.id != null
-                      ? baseList.find((r) => String(r.id) === String(row.id))
+                // Proposed rows are stored in the order the addendum was drafted
+                // (record id order), so they follow the grid's own sort rule like
+                // the record's rows do — a line list must read in line order.
+                const proposedTrs = sortRowsByField(entry.rows, sortField, sortDir).map(
+                  (rawRow, ri) => {
+                    // Derived columns must be recomputed on BOTH sides before the
+                    // diff. An addendum that changes a quantity changes the line's
+                    // money too, and a reviewer reading a stale stored total would
+                    // approve a figure the save then recalculates to something else.
+                    // Proposed rows are stored WITHOUT their relation-path
+                    // columns (PO #, Qty Billed …) — those resolve by row id.
+                    const row = applyComputedFields(
+                      {
+                        ...rawRow,
+                        ...(rawRow.id != null ? (resolvedPathRows?.[String(rawRow.id)] ?? {}) : {})
+                      } as Record<string, unknown>,
+                      // A settled snapshot row IS what was stored — never re-derive it.
+                      entry.baseRows ? (rawRow as Record<string, unknown>) : undefined
+                    )
+                    const rawOrig =
+                      row.id != null
+                        ? baseList.find((r) => String(r.id) === String(row.id))
+                        : undefined
+                    const origRow = rawOrig
+                      ? applyComputedFields(
+                          { ...rawOrig } as Record<string, unknown>,
+                          rawOrig as Record<string, unknown>
+                        )
                       : undefined
-                  const origRow = rawOrig
-                    ? applyComputedFields(
-                        { ...rawOrig } as Record<string, unknown>,
-                        rawOrig as Record<string, unknown>
-                      )
-                    : undefined
-                  const isNewRow = !origRow
-                  const changedFields = new Set(
-                    isNewRow
-                      ? displayCols.map((c) => c.field)
-                      : displayCols
-                          // A snapshot that never carried a column (an imported
-                          // one predates it) says nothing about it — not a change.
-                          .filter((c) => !entry.baseRows || c.field in origRow!)
-                          .filter(
-                            (c) => String(row[c.field] ?? '') !== String(origRow![c.field] ?? '')
-                          )
-                          .map((c) => c.field)
-                  )
-                  const rowChanged = isNewRow || changedFields.size > 0
-                  return (
-                    <tr
-                      key={ri}
-                      className={
-                        rowChanged
-                          ? 'border-b border-amber-100 bg-amber-50/40 dark:border-amber-500/25 dark:bg-amber-400/10'
-                          : 'border-b border-slate-100'
-                      }
-                    >
-                      {enableReorder && (rowOrderField || isPendingMode) && <td className='w-6' />}
-                      {showLineNumbers && (
-                        <td
-                          className={`w-8 px-2 align-middle text-[11px] select-none ${rowChanged ? 'text-amber-400' : 'text-slate-400'}`}
-                        >
-                          {ri + 1}
-                        </td>
-                      )}
-                      {isPendingMode && <td className='w-20' />}
-                      {effectiveCols.map((c) => (
-                        <td
-                          key={c.field}
-                          className={`px-2 py-1.5 text-[11px] ${changedFields.has(c.field) ? 'bg-amber-50 text-amber-900 dark:bg-amber-400/15 dark:text-amber-300' : 'text-slate-700 dark:text-slate-300'}`}
-                        >
-                          {isSummaryCol(c)
-                            ? summaryCellContent(c, row)
-                            : renderCell(
-                                c,
-                                row[c.field],
-                                row.id != null ? String(row.id) : undefined
-                              )}
-                        </td>
-                      ))}
-                      <td className='w-20 px-2 py-1.5 text-right'>
-                        {rowChanged && (
-                          <span className='text-[10px] font-medium uppercase tracking-wide text-amber-400'>
-                            {isNewRow ? 'New' : 'Modified'}
-                          </span>
+                    const isNewRow = !origRow
+                    const changedFields = new Set(
+                      isNewRow
+                        ? displayCols.map((c) => c.field)
+                        : displayCols
+                            // A snapshot that never carried a column (an imported
+                            // one predates it) says nothing about it — not a change.
+                            .filter((c) => !entry.baseRows || c.field in origRow!)
+                            .filter(
+                              (c) => String(row[c.field] ?? '') !== String(origRow![c.field] ?? '')
+                            )
+                            .map((c) => c.field)
+                    )
+                    const rowChanged = isNewRow || changedFields.size > 0
+                    return (
+                      <tr
+                        key={ri}
+                        className={
+                          rowChanged
+                            ? 'border-b border-amber-100 bg-amber-50/40 dark:border-amber-500/25 dark:bg-amber-400/10'
+                            : 'border-b border-slate-100'
+                        }
+                      >
+                        {enableReorder && (rowOrderField || isPendingMode) && (
+                          <td className='w-6' />
                         )}
-                      </td>
-                    </tr>
-                  )
-                })
+                        {showLineNumbers && (
+                          <td
+                            className={`w-8 px-2 align-middle text-[11px] select-none ${rowChanged ? 'text-amber-400' : 'text-slate-400'}`}
+                          >
+                            {ri + 1}
+                          </td>
+                        )}
+                        {isPendingMode && <td className='w-20' />}
+                        {effectiveCols.map((c) => (
+                          <td
+                            key={c.field}
+                            className={`px-2 py-1.5 text-[11px] ${changedFields.has(c.field) ? 'bg-amber-50 text-amber-900 dark:bg-amber-400/15 dark:text-amber-300' : 'text-slate-700 dark:text-slate-300'}`}
+                          >
+                            {isSummaryCol(c)
+                              ? summaryCellContent(c, row)
+                              : renderCell(
+                                  c,
+                                  row[c.field],
+                                  row.id != null ? String(row.id) : undefined
+                                )}
+                          </td>
+                        ))}
+                        <td className='w-20 px-2 py-1.5 text-right'>
+                          {rowChanged && (
+                            <span className='text-[10px] font-medium uppercase tracking-wide text-amber-400'>
+                              {isNewRow ? 'New' : 'Modified'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  }
+                )
                 return [...proposedTrs, ...removedTrs]
               })()}
             {/* Pending rows render AFTER saved ones: a row added to an
