@@ -6,7 +6,8 @@ import {
   hasActivityFilter,
   likeContains,
   normalizeActivityFilters,
-  resolveRange
+  resolveRange,
+  withActionAliases
 } from './activity-filters.js'
 
 /** #10 — the one filter shape behind GET /api/activity, saved views and the NL search. */
@@ -65,6 +66,29 @@ describe('windows', () => {
 })
 
 describe('applyActivityFilters', () => {
+  it('a move filter matches moves however they were logged (transition / pipeline-transition)', () => {
+    expect(withActionAliases(['transition']).sort()).toEqual(['pipeline-transition', 'transition'])
+    expect(withActionAliases(['pipeline-transition', 'create']).sort()).toEqual([
+      'create',
+      'pipeline-transition',
+      'transition'
+    ])
+    const qb = k('nivaro_activity as a').select('a.id')
+    applyActivityFilters(qb, { actions: ['transition'] }, { mssql: true, now: NOW })
+    const { sql, bindings } = qb.toSQL()
+    expect(sql).toContain('[a].[action] in (?, ?)')
+    expect(bindings).toEqual(expect.arrayContaining(['transition', 'pipeline-transition']))
+    const ex = k('nivaro_activity as a').select('a.id')
+    applyActivityFilters(
+      ex,
+      { exclude_actions: ['pipeline-transition'] },
+      { mssql: true, now: NOW }
+    )
+    expect(ex.toSQL().bindings).toEqual(
+      expect.arrayContaining(['transition', 'pipeline-transition'])
+    )
+  })
+
   it('binds every value (no model or user text in the SQL)', () => {
     const qb = k('nivaro_activity as a').select('a.id')
     applyActivityFilters(

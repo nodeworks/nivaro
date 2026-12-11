@@ -416,6 +416,21 @@ export function activitySourceOf(r: {
   return 'other'
 }
 
+/**
+ * Actions that name the same thing. A pipeline move is logged as `pipeline-transition`, while
+ * people (and the audit report's "Moved to another state" choice) ask for `transition`: a filter
+ * on either matches both, so "Moves by Beth" is not empty because of how the move was logged.
+ */
+const ACTION_ALIASES: Record<string, readonly string[]> = {
+  transition: ['transition', 'pipeline-transition'],
+  'pipeline-transition': ['transition', 'pipeline-transition']
+}
+
+/** The actions a filter list stands for, aliases included. */
+export function withActionAliases(actions: readonly string[]): string[] {
+  return [...new Set(actions.flatMap((x) => ACTION_ALIASES[x] ?? [x]))]
+}
+
 /** A LIKE pattern for user text: wildcards in the text match themselves. */
 export function likeContains(value: string, mssql: boolean): string {
   const escaped = mssql ? value.replace(/[%_[]/g, '[$&]') : value.replace(/[%_\\]/g, '\\$&')
@@ -442,9 +457,10 @@ export function applyActivityFilters<T extends Knex.QueryBuilder>(
   const people = [...new Set([...(f.user ? [f.user] : []), ...(f.users ?? [])])]
   if (people.length === 1) qb.where(`${a}.user`, people[0])
   else if (people.length) qb.whereIn(`${a}.user`, people)
-  if (f.actions?.length) qb.whereIn(`${a}.action`, f.actions)
+  if (f.actions?.length) qb.whereIn(`${a}.action`, withActionAliases(f.actions))
   // Hiding `read` hides every routine read (notification, report, saved view) with it.
-  if (f.exclude_actions?.length) qb.whereNotIn(`${a}.action`, withRoutineReads(f.exclude_actions))
+  if (f.exclude_actions?.length)
+    qb.whereNotIn(`${a}.action`, withRoutineReads(withActionAliases(f.exclude_actions)))
   if (f.collections?.length === 1) qb.where(`${a}.collection`, f.collections[0])
   else if (f.collections?.length) qb.whereIn(`${a}.collection`, f.collections)
   if (f.item) qb.where(`${a}.item`, f.item)

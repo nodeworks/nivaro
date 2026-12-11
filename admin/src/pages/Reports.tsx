@@ -647,7 +647,8 @@ export function ReportsPage() {
     return [
       ...COMMON_ACTIONS.map((a) => ({ value: a, label: label(a), group: 'Common' })),
       ...all
-        .filter((a) => !COMMON_ACTIONS.includes(a))
+        // `pipeline-transition` is what a move is logged as; "Moved to another state" covers it.
+        .filter((a) => !COMMON_ACTIONS.includes(a) && a !== 'pipeline-transition')
         .map((a) => ({ value: a, label: label(a), group: 'Everything else' }))
         .sort((x, y) => x.label.localeCompare(y.label))
     ]
