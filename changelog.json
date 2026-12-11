@@ -1,10 +1,63 @@
 {
-  "generated_at": "2026-12-11T00:38:28.046Z",
+  "generated_at": "2026-12-11T02:06:25.891Z",
   "releases": [
+    {
+      "version": "0.3.275",
+      "tag": "v0.3.275",
+      "date": "2026-12-10T21:06:05-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "people",
+              "text": "day timeline lanes, hover readout, zoom, focus and week view",
+              "hash": "d5379c7ce"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "people",
+              "text": "a malformed escape in a refused request never breaks the day view",
+              "hash": "20b265be9"
+            },
+            {
+              "section": "Fixed",
+              "scope": "audit",
+              "text": "\"Moved to another state\" finds pipeline moves",
+              "hash": "68be27a23"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "add the Nivaro Hub guide (HTML + PDF)",
+              "hash": "8ed0f1348"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "regenerate openapi.json",
+              "hash": "7b4d1ad88"
+            }
+          ]
+        }
+      ],
+      "count": 5
+    },
     {
       "version": "0.3.274",
       "tag": "v0.3.274",
-      "date": "2026-12-10T19:38:07-05:00",
+      "date": "2026-12-10T19:38:28-05:00",
       "sections": [
         {
           "label": "Fixed",
