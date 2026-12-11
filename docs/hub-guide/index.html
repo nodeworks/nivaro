@@ -1,0 +1,1280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nivaro Hub, explained</title>
+<style>
+  @page { size: 8.5in 11in; margin: 0; }
+  :root {
+    --ink: #1b2a3a;
+    --muted: #5b6b7c;
+    --accent: #0a86ad;
+    --accent-soft: #e4f3f9;
+    --line: #c8d2db;
+    --box: #f3f6f8;
+    --paper: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--paper); }
+  body {
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .page {
+    width: 816px; height: 1056px;
+    position: relative; overflow: hidden;
+    page-break-after: always; break-after: page;
+    background: var(--paper);
+  }
+  .page:last-child { page-break-after: auto; break-after: auto; }
+  .pb { position: absolute; top: 58px; left: 64px; right: 64px; bottom: 74px; overflow: hidden; }
+  .pf {
+    position: absolute; left: 64px; right: 64px; bottom: 34px;
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; color: var(--muted);
+    border-top: 1px solid var(--line); padding-top: 8px;
+  }
+  .pf .pnum { font-weight: 700; color: var(--ink); }
+
+  h1 { font-size: 27px; line-height: 1.15; margin: 0 0 12px; letter-spacing: -0.3px; }
+  h2 { font-size: 16px; margin: 16px 0 6px; color: var(--ink); }
+  h3 { font-size: 13.5px; margin: 10px 0 4px; }
+  p { margin: 0 0 8px; }
+  ul, ol { margin: 0 0 8px; padding-left: 20px; }
+  li { margin: 0 0 3px; }
+  .kicker { font-size: 11px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 11.5px; }
+  code, .k { font-variant-ligatures: none; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 11px; background: var(--box); border: 1px solid #e1e7ec; border-radius: 3px; padding: 0 3px; white-space: nowrap; }
+
+  .inshort {
+    background: var(--accent-soft); border-left: 4px solid var(--accent);
+    padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 0 0 14px;
+  }
+  .inshort b.lbl { display: block; font-size: 10.5px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
+  .note { border: 1px solid var(--line); background: var(--box); border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 12px; }
+  .note b.lbl { color: var(--accent); }
+
+  figure { margin: 6px 0 12px; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { font-size: 11px; color: var(--muted); margin-top: 4px; text-align: center; }
+
+  table.t { width: 100%; border-collapse: collapse; margin: 4px 0 10px; font-size: 12px; }
+  table.t th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); border-bottom: 1.5px solid var(--ink); padding: 4px 8px 4px 0; }
+  table.t td { border-bottom: 1px solid var(--line); padding: 5px 8px 5px 0; vertical-align: top; }
+  table.t td:first-child { font-weight: 700; }
+  table.gl td { padding: 4px 10px 4px 0; font-size: 12px; line-height: 1.45; }
+  table.gl td:first-child { width: 158px; color: var(--accent); }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; }
+  .card h3 { margin-top: 0; }
+  .card.acc { border-color: var(--accent); background: var(--accent-soft); }
+  .card ul { margin-bottom: 0; }
+  .yes li::marker { content: "✓  "; color: var(--accent); font-weight: 700; }
+  .no li::marker { content: "✕  "; color: #8a97a5; font-weight: 700; }
+
+  .chip { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; border-radius: 10px; padding: 1px 8px; white-space: nowrap; }
+  .chip.prog { color: var(--accent); border: 1.3px solid var(--accent); background: var(--accent-soft); }
+  .chip.ok { color: #1f7a4d; border: 1.3px solid #7cc4a0; background: #eaf7f0; }
+  .chip.not { color: #5b6b7c; border: 1.3px solid #b8c3cd; background: var(--box); }
+
+  .steps { counter-reset: s; list-style: none; padding-left: 0; }
+  .steps > li { counter-increment: s; position: relative; padding-left: 30px; margin-bottom: 6px; }
+  .steps > li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; text-align: center; line-height: 20px; }
+
+  /* SVG diagram styles */
+  svg text { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; fill: var(--ink); font-size: 12px; }
+  svg .b { font-weight: 700; }
+  svg .s { font-size: 10.5px; fill: var(--muted); }
+  svg .w { fill: #fff; }
+  svg .a { fill: var(--accent); }
+  svg .box { fill: var(--box); stroke: var(--line); stroke-width: 1.2; }
+  svg .wbox { fill: #fff; stroke: var(--line); stroke-width: 1.2; }
+  svg .abox { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.6; }
+  svg .solid { fill: var(--accent); stroke: none; }
+  svg .frame { fill: none; stroke: #9aa8b5; stroke-width: 1.2; stroke-dasharray: 5 4; }
+  svg .ln { stroke: #7f8e9c; stroke-width: 1.4; fill: none; }
+  svg .lnA { stroke: var(--accent); stroke-width: 1.8; fill: none; }
+  svg .dash { stroke-dasharray: 4 4; }
+  svg .mid { text-anchor: middle; }
+  svg .end { text-anchor: end; }
+
+  /* cover */
+  .cover .pb { top: 90px; }
+  .cover h1 { font-size: 46px; letter-spacing: -1px; margin-bottom: 14px; }
+  .cover .sub { font-size: 17px; color: var(--muted); max-width: 560px; line-height: 1.45; }
+  .cover .band { position: absolute; left: 0; right: 0; top: 0; height: 14px; background: var(--accent); }
+  .cover .meta { position: absolute; left: 64px; right: 64px; bottom: 60px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; display: flex; justify-content: space-between; }
+
+  /* toc */
+  .toc { list-style: none; padding: 0; margin: 8px 0 18px; }
+  .toc li { display: flex; align-items: baseline; font-size: 14.5px; padding: 7px 0; border-bottom: 1px solid #e6ebef; margin: 0; }
+  .toc .n { width: 34px; color: var(--accent); font-weight: 700; }
+  .toc .t { flex: 1; }
+  .toc .p { font-weight: 700; width: 40px; text-align: right; }
+  .toc .d { font-size: 11.5px; color: var(--muted); display: block; }
+
+  .cheat { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .cheat .card { padding: 8px 11px; font-size: 11.5px; line-height: 1.42; }
+  .cheat .card h3 { font-size: 12.5px; margin: 0 0 3px; color: var(--accent); }
+  .cheat ul { padding-left: 15px; }
+  .cheat li { margin-bottom: 1px; }
+  .span2 { grid-column: span 2; }
+</style>
+</head>
+<body>
+
+<!-- Shared arrow markers -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7f8e9c"/></marker>
+    <marker id="arrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0a86ad"/></marker>
+  </defs>
+</svg>
+
+<!-- ============ COVER ============ -->
+<section class="page cover">
+  <div class="band"></div>
+  <div class="pb">
+    <div class="kicker">A plain-language guide</div>
+    <h1>Nivaro Hub,<br>explained</h1>
+    <p class="sub">One control tower for many Nivaro apps. What it is, what it does, what it never does, and how to use it safely. Written for business people, managers and new engineers.</p>
+    <figure style="margin-top:46px">
+      <svg viewBox="0 0 688 320">
+        <g class="ln dash">
+          <line x1="344" y1="160" x2="564" y2="160"/><line x1="344" y1="160" x2="454" y2="265"/>
+          <line x1="344" y1="160" x2="234" y2="265"/><line x1="344" y1="160" x2="124" y2="160"/>
+          <line x1="344" y1="160" x2="234" y2="55"/><line x1="344" y1="160" x2="454" y2="55"/>
+        </g>
+        <g>
+          <rect class="wbox" x="506" y="136" width="116" height="48" rx="10"/><text class="mid b" x="564" y="165">EFP</text>
+          <rect class="wbox" x="396" y="241" width="116" height="48" rx="10"/><text class="mid b" x="454" y="270">example Pole</text>
+          <rect class="wbox" x="176" y="241" width="116" height="48" rx="10"/><text class="mid" x="234" y="270">App C</text>
+          <rect class="wbox" x="66" y="136" width="116" height="48" rx="10"/><text class="mid" x="124" y="165">App D</text>
+          <rect class="wbox" x="176" y="31" width="116" height="48" rx="10"/><text class="mid" x="234" y="60">App E</text>
+          <rect class="wbox" x="396" y="31" width="116" height="48" rx="10"/><text class="mid" x="454" y="60">Your next app</text>
+        </g>
+        <circle class="solid" cx="344" cy="160" r="62"/>
+        <text class="mid b w" x="344" y="160" style="font-size:24px">Hub</text>
+        <text class="mid w" x="344" y="180" style="font-size:11px">control tower</text>
+      </svg>
+    </figure>
+  </div>
+  <div class="meta"><span>Covers the Hub in Nivaro 0.3.216 and later, November 2026</span><span>Nivaro</span></div>
+</section>
+
+<!-- ============ CONTENTS ============ -->
+<section class="page" data-plain="1">
+  <div class="pb">
+    <div class="kicker">Contents</div>
+    <h1>What is in this guide</h1>
+    <ul class="toc" id="toc"></ul>
+    <div class="note"><b class="lbl">How to read it.</b> Every chapter opens with an <b>In short</b> box. With five minutes to spare, read those boxes and the cheat sheet on the last page. Chapter 2 explains every special word in everyday language.</div>
+    <div class="note"><b class="lbl">A word on names.</b> EFP and example Pole are real apps used as examples. Everything else (addresses, keys, servers) is shown in a generic form. This guide holds no passwords, tokens or internal addresses.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 1. WHAT THE HUB IS ============ -->
+<section class="page" data-title="What the Hub is, and why" data-desc="One control tower that never reads business data">
+  <div class="pb">
+    <div class="kicker">Chapter 1</div>
+    <h1>What the Hub is, and why</h1>
+    <div class="inshort"><b class="lbl">In short</b>The Hub is one place to see and run every Nivaro app an organisation has. It is Nivaro itself, switched into <b>hub mode</b>. It knows where each app runs, which version it runs, whether it answers, and who owns it. It never looks inside an app's data.</div>
+    <figure>
+      <svg viewBox="0 0 688 330">
+        <g class="lnA dash">
+          <line x1="222" y1="84" x2="256" y2="128"/><line x1="466" y1="84" x2="432" y2="128"/>
+          <line x1="222" y1="246" x2="256" y2="202"/><line x1="466" y1="246" x2="432" y2="202"/>
+        </g>
+        <rect class="abox" x="254" y="115" width="180" height="100" rx="14"/>
+        <text class="mid b" x="344" y="152" style="font-size:17px">Nivaro Hub</text>
+        <text class="mid s" x="344" y="174">lists apps · shows status</text>
+        <text class="mid s" x="344" y="192">deploys · moves · sign-in</text>
+        <text class="mid s" x="344" y="94">reads version and health, runs deploys</text>
+        <text class="mid b a" x="344" y="246" style="font-size:11px">never reads records</text>
+        <!-- app cards -->
+        <g transform="translate(0,0)">
+          <rect class="wbox" x="20" y="10" width="202" height="100" rx="10"/>
+          <text class="b" x="34" y="34" style="font-size:13.5px">EFP</text>
+          <rect class="box" x="34" y="44" width="40" height="20" rx="10"/><text class="mid s" x="54" y="58">dev</text>
+          <rect class="box" x="80" y="44" width="56" height="20" rx="10"/><text class="mid s" x="108" y="58">staging</text>
+          <rect class="box" x="142" y="44" width="44" height="20" rx="10"/><text class="mid s" x="164" y="58">prod</text>
+          <path class="box" d="M34,78 v18 a12,4 0 0 0 24,0 v-18"/><ellipse class="box" cx="46" cy="78" rx="12" ry="4"/>
+          <text class="s" x="66" y="92">own database, users, files</text>
+        </g>
+        <g transform="translate(446,0)">
+          <rect class="wbox" x="20" y="10" width="202" height="100" rx="10"/>
+          <text class="b" x="34" y="34" style="font-size:13.5px">example Pole</text>
+          <rect class="box" x="34" y="44" width="40" height="20" rx="10"/><text class="mid s" x="54" y="58">dev</text>
+          <rect class="box" x="80" y="44" width="56" height="20" rx="10"/><text class="mid s" x="108" y="58">staging</text>
+          <rect class="box" x="142" y="44" width="44" height="20" rx="10"/><text class="mid s" x="164" y="58">prod</text>
+          <path class="box" d="M34,78 v18 a12,4 0 0 0 24,0 v-18"/><ellipse class="box" cx="46" cy="78" rx="12" ry="4"/>
+          <text class="s" x="66" y="92">own database, users, files</text>
+        </g>
+        <g transform="translate(0,214)">
+          <rect class="wbox" x="20" y="10" width="202" height="100" rx="10"/>
+          <text class="b" x="34" y="34" style="font-size:13.5px">App C</text>
+          <rect class="box" x="34" y="44" width="40" height="20" rx="10"/><text class="mid s" x="54" y="58">dev</text>
+          <rect class="box" x="80" y="44" width="56" height="20" rx="10"/><text class="mid s" x="108" y="58">staging</text>
+          <rect class="box" x="142" y="44" width="44" height="20" rx="10"/><text class="mid s" x="164" y="58">prod</text>
+          <path class="box" d="M34,78 v18 a12,4 0 0 0 24,0 v-18"/><ellipse class="box" cx="46" cy="78" rx="12" ry="4"/>
+          <text class="s" x="66" y="92">own database, users, files</text>
+        </g>
+        <g transform="translate(446,214)">
+          <rect class="wbox" x="20" y="10" width="202" height="100" rx="10"/>
+          <text class="b" x="34" y="34" style="font-size:13.5px">App D</text>
+          <rect class="box" x="34" y="44" width="40" height="20" rx="10"/><text class="mid s" x="54" y="58">dev</text>
+          <rect class="box" x="80" y="44" width="56" height="20" rx="10"/><text class="mid s" x="108" y="58">staging</text>
+          <rect class="box" x="142" y="44" width="44" height="20" rx="10"/><text class="mid s" x="164" y="58">prod</text>
+          <path class="box" d="M34,78 v18 a12,4 0 0 0 24,0 v-18"/><ellipse class="box" cx="46" cy="78" rx="12" ry="4"/>
+          <text class="s" x="66" y="92">own database, users, files</text>
+        </g>
+      </svg>
+      <figcaption>Each app has its own environments, database and users. The Hub sits in the middle and talks to each one through a narrow, safe channel.</figcaption>
+    </figure>
+    <h2>Why have a Hub?</h2>
+    <p>An organisation can run many separate business apps on Nivaro. They belong to different teams and hold different data, so each one keeps its own database. Without a Hub, every app is set up, upgraded and watched by hand, each a little differently. The Hub gives them <b>one list, one safe way to upgrade, one way to create new apps, and one sign-in</b>.</p>
+    <div class="cols">
+      <div class="card"><h3>What the Hub does</h3><ul class="yes small">
+        <li>Lists every app and environment, with version, health and owners</li>
+        <li>Promotes and rolls back versions (dev → staging → production)</li>
+        <li>Creates new apps, including their databases</li>
+        <li>Runs apps on Docker through a narrow helper, the Hub agent</li>
+        <li>Puts small apps together on a shared deployment, and moves them</li>
+        <li>Offers one sign-in for all apps, plus an app switcher</li>
+      </ul></div>
+      <div class="card"><h3>What the Hub never does</h3><ul class="no small">
+        <li>Read or change an app's records</li>
+        <li>Sign in to an app as a person</li>
+        <li>Give anyone rights inside an app. A Hub administrator is not an administrator of any app</li>
+        <li>Hold the Docker controls itself (only the agent does)</li>
+        <li>Stop people signing in when the Hub is down: apps fall back to direct sign-in</li>
+      </ul></div>
+    </div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 2. GLOSSARY (1/2) ============ -->
+<section class="page" data-title="Glossary in plain words" data-desc="Every special word, explained without jargon">
+  <div class="pb">
+    <div class="kicker">Chapter 2</div>
+    <h1>Glossary in plain words</h1>
+    <div class="inshort"><b class="lbl">In short</b>These are the words you will meet in the Hub and in this guide. Part one covers the basics. Part two, on the next page, covers building and running apps.</div>
+    <table class="t gl">
+      <tr><td>Hub</td><td>Nivaro running in "hub mode": a control tower that lists every app and helps run them. Turned on with one setting; off for an ordinary install.</td></tr>
+      <tr><td>App</td><td>One business application built on Nivaro, such as EFP. It has its own data, its own users and its own administrators.</td></tr>
+      <tr><td>Environment</td><td>One running copy of an app. Usually <b>development</b> (where it is built), <b>staging</b> (where it is tested) and <b>production</b> (the real one people use). Each has its own database and web address.</td></tr>
+      <tr><td>Owner</td><td>A person named on an app in the Hub. Owners may run that app's lifecycle (promote, roll back, sign-in settings). They do not see other apps.</td></tr>
+      <tr><td>Hub administrator</td><td>Runs the Hub itself and every app's lifecycle. Being one grants nothing inside an app: each app's own roles decide that.</td></tr>
+      <tr><td>Adopt</td><td>Tell the Hub about an app that already runs. Read-only: nothing on the app changes.</td></tr>
+      <tr><td>Hub token</td><td>A long secret key that one environment and the Hub share, like a key to one door. It is stored encrypted and shown as ••••••.</td></tr>
+      <tr><td>Hub link</td><td>The one narrow door an app opens for its Hub, unlocked by the hub token. It gives version and health, never business data.</td></tr>
+      <tr><td>Status</td><td>What the Hub shows per environment: <b>Running</b>, <b>Running with warnings</b>, <b>Not answering</b> or <b>Hub link refused</b>.</td></tr>
+      <tr><td>Driver</td><td>How the Hub makes changes happen. A <b>GitLab driver</b> works through the app's deploy pipelines in GitLab. A <b>Docker driver</b> works through the Hub agent.</td></tr>
+      <tr><td>Placement</td><td>Where an environment runs: on its own stack (dedicated) or on a shared deployment.</td></tr>
+      <tr><td>Component</td><td>One deployable part of an environment: the <b>API</b> (the Nivaro server), the <b>frontend or portal</b> (the website in front of it), or a <b>stack</b> (the whole app on Docker).</td></tr>
+      <tr><td>Promote</td><td>Move a version that one environment already runs to the next one, for example from staging to production.</td></tr>
+      <tr><td>Rollback</td><td>Go back to a build the Hub deployed earlier in that environment: exactly the same build, not a rebuild.</td></tr>
+      <tr><td>"The Hub deploys this environment"</td><td>A safety switch per environment, off by default. Until a Hub administrator turns it on, the Hub only watches that environment.</td></tr>
+      <tr><td>Version pin</td><td>A small file that names exactly which version and which image an environment runs. The image is named by its <b>digest</b>, a unique fingerprint, so it cannot quietly change.</td></tr>
+      <tr><td>Encryption key</td><td>The key an app uses to lock its stored secrets. Each app has its own; lose or swap it and those secrets cannot be read.</td></tr>
+    </table>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 2. GLOSSARY (2/2) ============ -->
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 2, continued</div>
+    <h2 style="margin-top:0">Building and running apps</h2>
+    <table class="t gl">
+      <tr><td>Target</td><td>A place where new apps are created: a GitLab group with the app template, the host that will run the apps, and how web names are made (automatic or manual).</td></tr>
+      <tr><td>Database server</td><td>A server the Hub may put databases on. <b>Automatic:</b> the Hub may create databases itself. <b>Manual:</b> a database administrator (DBA) creates them from a checklist the Hub shows.</td></tr>
+      <tr><td>Database</td><td>One environment's own database. The Hub makes it, asks for it, or adopts one that exists, and checks that it still answers. It never reads its records.</td></tr>
+      <tr><td>Create app</td><td>Build a brand-new app from the Hub: databases, a deploy repository, the first deploy, a web address and the first administrator.</td></tr>
+      <tr><td>Agent (Hub agent)</td><td>A small helper on the Docker host. The only part of the Hub allowed to change Docker, and only in narrow, checked ways.</td></tr>
+      <tr><td>Container</td><td>One running program in its own sealed box. Think of one worker at one desk.</td></tr>
+      <tr><td>Stack</td><td>A group of containers that together run one app (or one shared deployment) on Docker.</td></tr>
+      <tr><td>Stack size</td><td><b>Small</b>, <b>medium</b> or <b>large</b>: how many containers of each kind run, and how much computer power each gets.</td></tr>
+      <tr><td>Roles</td><td>The job a container does. <b>web</b> answers pages and requests. <b>worker</b> runs scheduled and background jobs. <b>realtime</b> keeps live connections open (chat, instant updates). <b>importer</b> processes uploaded import files. <b>exporter</b> builds large export files <span class="chip prog">in progress</span>. <b>all</b> is one container that does every job.</td></tr>
+      <tr><td>Redis</td><td>A small, fast memory store the app uses for sign-in sessions, locks and live messages.</td></tr>
+      <tr><td>Dedicated</td><td>The environment runs on its own stack, with its own version and its own upgrade schedule.</td></tr>
+      <tr><td>Shared deployment</td><td>One running Nivaro (or a few copies of it) that serves several small apps. Each app still keeps its own database, users, files and settings.</td></tr>
+      <tr><td>Move</td><td>Run an environment from a new home (dedicated ↔ shared). The database stays where it is, files are copied, the version does not change.</td></tr>
+      <tr><td>Maintenance</td><td>A short pause in which the app shows "This app is being updated" and nobody can save changes.</td></tr>
+      <tr><td>Sign-in via the Hub</td><td>People sign in once at the Hub (with Microsoft). Every app that opts in then lets them in without asking again.</td></tr>
+      <tr><td>App switcher</td><td>A menu in an app's header that lists your other apps in the same environment.</td></tr>
+      <tr><td>Edge (Traefik)</td><td>The front door for web traffic. It reads the web address a visitor asked for and sends them to the right app. Traefik is the product used as that front door.</td></tr>
+      <tr><td>Host pattern</td><td>A wildcard address rule such as <code>*.apps.example.com</code>. Any app with a name under it is reachable without changing the front door.</td></tr>
+    </table>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 3. ADOPTING ============ -->
+<section class="page" data-title="Adopting an existing app" data-desc="Read-only: the app changes in no way">
+  <div class="pb">
+    <div class="kicker">Chapter 3</div>
+    <h1>Adopting an existing app</h1>
+    <div class="inshort"><b class="lbl">In short</b>Adopting tells the Hub about an app that already runs, so the Hub can show it. The Hub only reads. It never redeploys, restarts or changes the app, and the "Hub deploys this environment" switch stays off.</div>
+    <h2>How to adopt</h2>
+    <ol class="steps">
+      <li>A Hub administrator opens <b>Apps → Adopt existing app</b>.</li>
+      <li>Give the app a short key (for example <code>efp</code>) and a name.</li>
+      <li>Add one row per environment: its key, its web address and, if the app has one, its hub token.</li>
+      <li>Optionally pick a GitLab driver and branch, to see recent deploys and their versions.</li>
+    </ol>
+    <figure>
+      <svg viewBox="0 0 688 198">
+        <rect class="abox" x="10" y="55" width="200" height="100" rx="12"/>
+        <text class="mid b" x="110" y="98" style="font-size:15px">Nivaro Hub</text>
+        <text class="mid s" x="110" y="120">Apps → environment row</text>
+        <rect class="wbox" x="470" y="10" width="208" height="186" rx="12"/>
+        <text class="mid b" x="574" y="34">Running app</text>
+        <rect class="abox" x="486" y="46" width="176" height="38" rx="8"/>
+        <text class="mid b" x="574" y="62">Hub link</text><text class="mid s" x="574" y="77">opened by the hub token</text>
+        <rect class="box" x="486" y="92" width="176" height="38" rx="8"/>
+        <text class="mid" x="574" y="108">Public version &amp; health</text><text class="mid s" x="574" y="123">used when there is no token</text>
+        <path class="box" d="M494,146 v26 a18,5 0 0 0 36,0 v-26"/><ellipse class="box" cx="512" cy="146" rx="18" ry="5"/>
+        <text class="s" x="540" y="160">Records, users, files:</text>
+        <text class="s" x="540" y="174">never sent to the Hub</text>
+        <line class="lnA" x1="210" y1="86" x2="484" y2="66" marker-end="url(#arrA)"/>
+        <text class="mid" x="347" y="66">1. asks (all apps at once, 8 s limit)</text>
+        <line class="ln" x1="484" y1="112" x2="212" y2="126" marker-end="url(#arr)"/>
+        <text class="mid" x="347" y="140">2. version · checks · readiness · memory</text>
+        <text class="mid b a" x="347" y="184" style="font-size:13px">Read-only: adopting changes nothing</text>
+      </svg>
+    </figure>
+    <div class="cols">
+      <div class="card"><h3>With a hub token</h3><p class="small" style="margin:0">The app has <code>HUB_TOKEN</code> set (32 characters or more), which opens the hub link. The Hub sees the version, the app's own health checks and the names of any that fail, its readiness score, and process figures: uptime, memory and database connections in use.</p></div>
+      <div class="card"><h3>Without a hub token</h3><p class="small" style="margin:0">The Hub reads the app's public version and health pages instead. It sees the version and a healthy or not-healthy verdict, nothing more.</p></div>
+    </div>
+    <h2>The status you see</h2>
+    <table class="t">
+      <tr><th>Shown as</th><th>Meaning</th></tr>
+      <tr><td>Running</td><td>The app answered and its checks are healthy.</td></tr>
+      <tr><td>Running with warnings</td><td>The app answered, but some health checks fail. The row names the failing checks.</td></tr>
+      <tr><td>Not answering</td><td>No answer within 8 seconds, or the address is wrong.</td></tr>
+      <tr><td>Hub link refused</td><td>The app answered but would not open the link, usually because the token does not match or the app has no hub token yet. The Hub never guesses "healthy" here.</td></tr>
+    </table>
+    <p class="small muted" style="margin:0">One slow app never hides the others: the Hub asks all at once. <b>Refresh</b> asks again. The link never returns records, users, settings or passwords, and cannot change the app.</p>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 4. PROMOTIONS (1/2) ============ -->
+<section class="page" data-title="Promotions and rollbacks" data-desc="Plan, confirm, run, check: one at a time">
+  <div class="pb">
+    <div class="kicker">Chapter 4</div>
+    <h1>Promotions and rollbacks</h1>
+    <div class="inshort"><b class="lbl">In short</b>A promotion moves a version that one environment already runs to the next environment, for example from staging to production. It works through GitLab, where each app's deploy pipelines live. You see a plan, confirm it, and the Hub checks the result itself. A rollback returns to a build the Hub deployed before.</div>
+    <figure>
+      <svg viewBox="0 0 688 112">
+        <rect class="wbox" x="6" y="18" width="190" height="72" rx="10"/>
+        <text class="mid b" x="101" y="46">development</text><text class="mid s" x="101" y="68">runs version 2.4</text>
+        <rect class="wbox" x="249" y="18" width="190" height="72" rx="10"/>
+        <text class="mid b" x="344" y="46">staging</text><text class="mid s" x="344" y="68">runs version 2.3</text>
+        <rect class="abox" x="492" y="18" width="190" height="72" rx="10"/>
+        <text class="mid b" x="587" y="46">production</text><text class="mid s" x="587" y="68">runs 2.2 · may take 2.3</text>
+        <line class="lnA" x1="198" y1="54" x2="246" y2="54" marker-end="url(#arrA)"/>
+        <line class="lnA" x1="441" y1="54" x2="489" y2="54" marker-end="url(#arrA)"/>
+        <text class="mid s" x="222" y="44">promote</text><text class="mid s" x="465" y="44">promote</text>
+      </svg>
+      <figcaption>A version reaches an environment only after the one before it has run it. Production can take 2.3, because staging ran it; it cannot take 2.4 yet.</figcaption>
+    </figure>
+    <h2>Four steps, every time</h2>
+    <figure>
+      <svg viewBox="0 0 688 128">
+        <g>
+          <rect class="wbox" x="4" y="10" width="148" height="108" rx="10"/>
+          <rect class="wbox" x="182" y="10" width="148" height="108" rx="10"/>
+          <rect class="wbox" x="360" y="10" width="148" height="108" rx="10"/>
+          <rect class="abox" x="538" y="10" width="146" height="108" rx="10"/>
+        </g>
+        <g>
+          <circle class="solid" cx="26" cy="32" r="11"/><text class="mid b w" x="26" y="36">1</text><text class="b" x="44" y="37" style="font-size:14px">Plan</text>
+          <text x="16" y="64" class="s">Lists every step and</text><text x="16" y="80" class="s">every reason it can't</text><text x="16" y="96" class="s">start. Changes nothing.</text>
+          <circle class="solid" cx="204" cy="32" r="11"/><text class="mid b w" x="204" y="36">2</text><text class="b" x="222" y="37" style="font-size:14px">Confirm</text>
+          <text x="194" y="64" class="s">Type the environment</text><text x="194" y="80" class="s">key. If anything changed,</text><text x="194" y="96" class="s">you see the new plan.</text>
+          <circle class="solid" cx="382" cy="32" r="11"/><text class="mid b w" x="382" y="36">3</text><text class="b" x="400" y="37" style="font-size:14px">Run</text>
+          <text x="372" y="64" class="s">Merge + version pin in</text><text x="372" y="80" class="s">GitLab; the deploy job</text><text x="372" y="96" class="s">runs. API first.</text>
+          <circle class="solid" cx="560" cy="32" r="11"/><text class="mid b w" x="560" y="36">4</text><text class="b" x="578" y="37" style="font-size:14px">Check</text>
+          <text x="550" y="64" class="s">The app must answer</text><text x="550" y="80" class="s">the new version twice</text><text x="550" y="96" class="s">in a row.</text>
+        </g>
+        <line class="lnA" x1="153" y1="64" x2="179" y2="64" marker-end="url(#arrA)"/>
+        <line class="lnA" x1="331" y1="64" x2="357" y2="64" marker-end="url(#arrA)"/>
+        <line class="lnA" x1="509" y1="64" x2="535" y2="64" marker-end="url(#arrA)"/>
+      </svg>
+    </figure>
+    <ul class="small">
+      <li><b>Who may do it:</b> Hub administrators and the app's owners. For anyone else the environment does not exist.</li>
+      <li><b>Safety switch:</b> nothing can be promoted until a Hub administrator turns on <b>"The Hub deploys this environment"</b> for that environment.</li>
+      <li><b>Checking:</b> the Hub asks the app every 15 seconds, up to 40 times (about 10 minutes). Only a matching answer twice in a row counts.</li>
+      <li><b>One at a time:</b> only one promotion runs per environment. A running one leaves a heartbeat every minute, so a second start is refused even if a lock is lost.</li>
+      <li><b>Cancel</b> stops at the next safe point. A deploy job that GitLab already started keeps running in GitLab.</li>
+      <li><b>Finishing:</b> a promotion that stopped halfway can be finished later. Parts already deployed are skipped.</li>
+    </ul>
+    <h2>Parts are deployed in a fixed order</h2>
+    <figure>
+      <svg viewBox="0 0 688 74">
+        <text class="b" x="0" y="26">Promote</text>
+        <rect class="abox" x="96" y="8" width="120" height="28" rx="6"/><text class="mid b" x="156" y="27">API</text>
+        <line class="lnA" x1="218" y1="22" x2="262" y2="22" marker-end="url(#arrA)"/>
+        <rect class="wbox" x="266" y="8" width="120" height="28" rx="6"/><text class="mid b" x="326" y="27">Portal</text>
+        <text class="b" x="0" y="62">Roll back</text>
+        <rect class="wbox" x="96" y="44" width="120" height="28" rx="6"/><text class="mid b" x="156" y="63">Portal</text>
+        <line class="lnA" x1="218" y1="58" x2="262" y2="58" marker-end="url(#arrA)"/>
+        <rect class="abox" x="266" y="44" width="120" height="28" rx="6"/><text class="mid b" x="326" y="63">API</text>
+        <text x="416" y="26" class="s">Each part is merged, deployed and checked</text>
+        <text x="416" y="42" class="s">before the next starts. People never see a</text>
+        <text x="416" y="58" class="s">newer portal running against an older API.</text>
+      </svg>
+    </figure>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 4. PROMOTIONS (2/2) ============ -->
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 4, continued</div>
+    <h2 style="margin-top:0">Rolling back</h2>
+    <ul>
+      <li>A rollback goes only to a version the Hub itself deployed successfully in this environment, with the build of every part recorded. Versions deployed before the Hub took over are not offered.</li>
+      <li>It reruns that exact recorded build. It never merges old code back, never writes a new pin, and never asks the image registry again, so a changed image cannot sneak in.</li>
+      <li>It is confirmed the same way as a promotion: read the plan, type the environment key.</li>
+      <li>If GitLab refuses to rerun an old deploy job (a project setting that blocks "outdated" deploy jobs), allow retries for rollback deployments in that GitLab project, or roll back by hand.</li>
+    </ul>
+    <h2>What can block a promotion, in plain words</h2>
+    <p class="small muted">The plan lists every reason at once, so you can fix them all and plan again.</p>
+    <table class="t">
+      <tr><th style="width:52%">What the plan tells you</th><th>What to do</th></tr>
+      <tr><td>The Hub does not deploy this environment yet</td><td>A Hub administrator turns on "The Hub deploys this environment".</td></tr>
+      <tr><td>Another promotion is already running here</td><td>Wait for it to finish, or cancel it.</td></tr>
+      <tr><td>The environment before this one never ran that version</td><td>Promote it there first.</td></tr>
+      <tr><td>This environment already runs it, or it is older than what runs now</td><td>Pick another version, or roll back instead.</td></tr>
+      <tr><td>The release has not reached the app's deploy repository yet</td><td>Wait for the release to land there.</td></tr>
+      <tr><td>The image for that version is missing, or has no fingerprint (digest)</td><td>Publish the image, then plan again.</td></tr>
+      <tr><td>The portal change is not on the right branch</td><td>Merge it there first.</td></tr>
+      <tr><td>The image behind the version that runs now has changed</td><td>The Hub never rewrites the pin of a running version. Ask an engineer.</td></tr>
+      <tr><td>(Rollback) the Hub did not record that build, or GitLab no longer has it</td><td>Choose another version, or roll back by hand.</td></tr>
+      <tr><td>The environment is on a shared deployment</td><td>Upgrade the shared deployment instead (chapter 7).</td></tr>
+      <tr><td>A move of this environment is open</td><td>Finish the move or roll it back first (chapter 8).</td></tr>
+    </table>
+    <div class="note"><b class="lbl">Apps on Docker.</b> An environment that runs as a Docker stack (chapter 6) is promoted the same way. Instead of a merge in GitLab, the Hub sends the new stack to the agent, waits up to 30 minutes for Docker to finish, then checks the version and the app's health checks.</div>
+    <div class="note"><b class="lbl">If the Hub restarts mid-run.</b> Within a few minutes the run shows <b>Interrupted</b>. Nothing that was already deployed is undone. Check the environment, then start again.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 5. CREATING APPS (1/2) ============ -->
+<section class="page" data-title="Creating new apps" data-desc="Targets, database servers, databases, eight steps">
+  <div class="pb">
+    <div class="kicker">Chapter 5</div>
+    <h1>Creating new apps</h1>
+    <div class="inshort"><b class="lbl">In short</b>The Hub can build a new app from nothing: a database for each environment, a deploy repository in GitLab, the first deploy, a web address and the first administrator. You fill in one form, read the plan, and press <b>Create</b>.</div>
+    <h2>Three building blocks, set up once</h2>
+    <figure>
+      <svg viewBox="0 0 688 158">
+        <rect class="wbox" x="4" y="8" width="200" height="144" rx="10"/>
+        <text class="b" x="18" y="32" style="font-size:14px">Target</text>
+        <text class="s" x="18" y="54">Where new apps go:</text>
+        <text class="s" x="18" y="70">a GitLab group, the app</text>
+        <text class="s" x="18" y="86">template and the host.</text>
+        <text class="s" x="18" y="108">Web names: automatic</text>
+        <text class="s" x="18" y="124">(wildcard) or manual (ticket)</text>
+        <rect class="wbox" x="244" y="8" width="200" height="144" rx="10"/>
+        <text class="b" x="258" y="32" style="font-size:14px">Database server</text>
+        <text class="s" x="258" y="54">Automatic: the Hub may</text>
+        <text class="s" x="258" y="70">create databases itself.</text>
+        <text class="s" x="258" y="92">Manual: a DBA creates them</text>
+        <text class="s" x="258" y="108">from the Hub's checklist.</text>
+        <text class="s" x="258" y="126">SQL Server, Postgres,</text><text class="s" x="258" y="140">MySQL or MariaDB</text>
+        <rect class="abox" x="484" y="8" width="200" height="144" rx="10"/>
+        <text class="b" x="498" y="32" style="font-size:14px">Database</text>
+        <text class="s" x="498" y="54">One per environment.</text>
+        <text class="s" x="498" y="70">Made, requested or adopted.</text>
+        <text class="s" x="498" y="92">requested → creating → ready</text>
+        <text class="s" x="498" y="108">Only a ready one is used.</text>
+        <text class="s" x="498" y="128">The Hub never reads records.</text>
+        <line class="lnA" x1="446" y1="75" x2="481" y2="75" marker-end="url(#arrA)"/>
+      </svg>
+    </figure>
+    <h2>What you fill in</h2>
+    <table class="t">
+      <tr><td style="width:170px">App key and name</td><td>A short key such as <code>pole</code>, and a display name.</td></tr>
+      <tr><td>Owners</td><td>The people who may see and run this app in the Hub.</td></tr>
+      <tr><td>First administrator</td><td>An email address. The new app makes this person its first administrator.</td></tr>
+      <tr><td>Target and version</td><td>Where it goes, and which Nivaro version it starts on. The image must exist with a fingerprint.</td></tr>
+      <tr><td>Sign-in</td><td>The Microsoft app registration the new app signs people in with. Its secret is sealed and goes only to the app.</td></tr>
+      <tr><td>Environments</td><td>One to six, in promotion order. Production gets the plain app name as its address; others get <code>&lt;app&gt;--&lt;env&gt;</code>.</td></tr>
+      <tr><td>Database per environment</td><td>A server (the Hub makes or requests the database there) or an existing ready database.</td></tr>
+    </table>
+    <p><b>Plan</b> shows, for each environment, the web address, the database, the redirect address to add to Microsoft, and every problem at once. It writes nothing. <b>Create</b> plans again under a lock, so two creations can never take the same name, then works through eight steps in the background.</p>
+    <div class="note"><b class="lbl">Needs:</b> GitLab 17.1 or newer, a Docker swarm with Traefik v3 as the front door, and an encryption key on the Hub. Created apps run on one machine and start without extensions.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 5. CREATING APPS (2/2) ============ -->
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 5, continued</div>
+    <h2 style="margin-top:0">The eight steps</h2>
+    <figure>
+      <svg viewBox="0 0 688 204">
+        <g>
+          <rect class="wbox" x="4" y="14" width="146" height="66" rx="10"/>
+          <rect class="wbox" x="182" y="14" width="146" height="66" rx="10"/>
+          <rect class="wbox" x="360" y="14" width="146" height="66" rx="10"/>
+          <rect class="wbox" x="538" y="14" width="146" height="66" rx="10"/>
+          <rect class="wbox" x="4" y="128" width="146" height="66" rx="10"/>
+          <rect class="wbox" x="182" y="128" width="146" height="66" rx="10"/>
+          <rect class="wbox" x="360" y="128" width="146" height="66" rx="10"/>
+          <rect class="abox" x="538" y="128" width="146" height="66" rx="10"/>
+        </g>
+        <g>
+          <text class="b" x="16" y="38">1 · Database</text><text class="s" x="16" y="56">make, request or reuse</text><text class="s a" x="16" y="72">may wait for a DBA</text>
+          <text class="b" x="194" y="38">2 · Repository</text><text class="s" x="194" y="56">deploy repo from</text><text class="s" x="194" y="72">the Hub's template</text>
+          <text class="b" x="372" y="38">3 · Variables</text><text class="s" x="372" y="56">settings and secrets</text><text class="s" x="372" y="72">stored in GitLab</text>
+          <text class="b" x="550" y="38">4 · Config</text><text class="s" x="550" y="56">branch, version pin,</text><text class="s" x="550" y="72">check address</text>
+          <text class="b" x="16" y="152">5 · Deploy</text><text class="s" x="16" y="170">deploy job runs once</text><text class="s a" x="16" y="186">waits for key install</text>
+          <text class="b" x="194" y="152">6 · Name</text><text class="s" x="194" y="170">web address answers</text><text class="s a" x="194" y="186">may wait for a DNS ticket</text>
+          <text class="b" x="372" y="152">7 · Link</text><text class="s" x="372" y="170">app answers the Hub</text><text class="s" x="372" y="186">over its hub link</text>
+          <text class="b" x="550" y="152">8 · Admin</text><text class="s" x="550" y="170">first administrator</text><text class="s" x="550" y="186">made inside the app</text>
+        </g>
+        <g class="lnA">
+          <line x1="151" y1="47" x2="179" y2="47" marker-end="url(#arrA)"/>
+          <line x1="329" y1="47" x2="357" y2="47" marker-end="url(#arrA)"/>
+          <line x1="507" y1="47" x2="535" y2="47" marker-end="url(#arrA)"/>
+          <path d="M611,81 V104 H77 V125" marker-end="url(#arrA)"/>
+          <line x1="151" y1="161" x2="179" y2="161" marker-end="url(#arrA)"/>
+          <line x1="329" y1="161" x2="357" y2="161" marker-end="url(#arrA)"/>
+          <line x1="507" y1="161" x2="535" y2="161" marker-end="url(#arrA)"/>
+        </g>
+      </svg>
+      <figcaption>Each environment walks through the same steps, in order. Every step is safe to repeat, so <b>Retry</b> simply continues from the first unfinished one.</figcaption>
+    </figure>
+    <h2>Three things may make it wait</h2>
+    <table class="t">
+      <tr><th style="width:150px">Waiting for</th><th>Why, and how it ends</th></tr>
+      <tr><td>A database</td><td>On a manual server a DBA must create the database. It ends when the connection is entered and checks out empty. The Hub also looks again every 5 minutes.</td></tr>
+      <tr><td>The deploy key</td><td>Each app gets its own deploy key. The Hub shows the exact lines to install on the host; an operator installs them and presses <b>Installed</b>. There is no timeout.</td></tr>
+      <tr><td>A web name</td><td>On a manual target, someone must create the name and certificate. The Hub shows a ready-to-paste ticket and keeps checking until the name answers.</td></tr>
+    </table>
+    <div class="cols">
+      <div class="card"><h3>What you still do yourself</h3><ul class="small">
+        <li>Create DNS names on a name server (manual targets)</li>
+        <li>Add each environment's redirect address to the Microsoft app registration</li>
+        <li>Install each app's deploy key on the host</li>
+      </ul></div>
+      <div class="card acc"><h3>Safety built in</h3><ul class="small">
+        <li>The session secret and encryption key are made once and never overwritten</li>
+        <li>The Hub never touches a database or login it did not make itself</li>
+        <li>GitLab takes deploy instructions from the Hub's own template, so an app repository cannot change what runs</li>
+        <li>Each app's key can deploy only that app's stacks and names</li>
+      </ul></div>
+    </div>
+    <div class="note"><b class="lbl">Deleting is gentle by default.</b> Deleting an app in the Hub removes only the Hub's records. The repository, database and stack stay until someone removes them. Dropping a database is a separate choice: it needs the database name typed, and is allowed only for one the Hub made itself.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 6. DOCKER (1/2) ============ -->
+<section class="page" data-title="Running apps on Docker" data-desc="The Hub agent, its limits, stack sizes, settings, secrets and files on NFS">
+  <div class="pb">
+    <div class="kicker">Chapter 6</div>
+    <h1>Running apps on Docker with the Hub agent</h1>
+    <div class="inshort"><b class="lbl">In short</b>The Hub can run apps directly on Docker, the system that runs programs in sealed boxes called containers. The Hub never touches Docker itself. A small helper, the <b>Hub agent</b>, sits on the Docker host and does what the Hub asks, within strict limits.</div>
+    <figure>
+      <svg viewBox="0 0 688 252">
+        <text class="b a" x="10" y="22" style="font-size:12.5px">The Nivaro server never holds the Docker controls. Only the agent does.</text>
+        <rect class="wbox" x="10" y="64" width="150" height="70" rx="10"/>
+        <text class="mid b" x="85" y="94">Nivaro Hub</text><text class="mid s" x="85" y="114">plans and checks</text>
+        <rect class="abox" x="216" y="64" width="160" height="70" rx="10"/>
+        <text class="mid b" x="296" y="90">Hub agent</text><text class="mid s" x="296" y="108">on the Docker host</text><text class="mid s" x="296" y="123">the only writer</text>
+        <line class="lnA" x1="161" y1="99" x2="213" y2="99" marker-end="url(#arrA)"/>
+        <text class="mid s" x="188" y="90">token</text>
+        <line class="lnA" x1="377" y1="99" x2="437" y2="99" marker-end="url(#arrA)"/>
+        <text class="mid s" x="407" y="90">deploys</text>
+        <rect class="frame" x="440" y="38" width="240" height="206" rx="12"/>
+        <text class="b" x="454" y="58">Docker swarm</text>
+        <rect class="wbox" x="454" y="68" width="212" height="44" rx="8"/><text class="b" x="466" y="88">Stack: App A</text><text class="s" x="466" y="104">web · worker · Redis</text>
+        <rect class="wbox" x="454" y="120" width="212" height="44" rx="8"/><text class="b" x="466" y="140">Stack: App B</text><text class="s" x="466" y="156">one container (small) · Redis</text>
+        <rect class="wbox" x="454" y="172" width="212" height="58" rx="8"/><text class="b" x="466" y="192">Shared deployment</text><text class="s" x="466" y="208">serves App C and App D</text><text class="s" x="466" y="222">labelled "managed by the Hub"</text>
+        <rect class="box" x="10" y="184" width="150" height="50" rx="10"/>
+        <text class="mid b" x="85" y="206">People</text><text class="mid s" x="85" y="223">open a web address</text>
+        <rect class="box" x="216" y="184" width="160" height="50" rx="10"/>
+        <text class="mid b" x="296" y="206">Edge (Traefik)</text><text class="mid s" x="296" y="223">sends each name to its app</text>
+        <line class="ln" x1="161" y1="209" x2="213" y2="209" marker-end="url(#arr)"/>
+        <line class="ln" x1="377" y1="209" x2="437" y2="209" marker-end="url(#arr)"/>
+      </svg>
+    </figure>
+    <div class="cols">
+      <div class="card"><h3>The agent may</h3><ul class="yes small">
+        <li>Create, update, restart and remove stacks it created itself (and re-check their labels before every change)</li>
+        <li>Turn a plan the Hub checked into Docker settings</li>
+        <li>Give each app its secrets as locked files</li>
+        <li>Add routing labels so the edge finds each app by name</li>
+        <li>Unpack app extensions from images into a read-only folder</li>
+      </ul></div>
+      <div class="card"><h3>The agent never</h3><ul class="no small">
+        <li>Runs commands inside an app's container or reads its logs</li>
+        <li>Uses an image that is not on its allow-list, or not pinned by fingerprint</li>
+        <li>Connects host folders or devices to an app</li>
+        <li>Touches anything it did not create</li>
+        <li>Accepts settings outside its allow-list</li>
+        <li>Prints or stores a token, key or password</li>
+      </ul></div>
+    </div>
+    <h2>Web names: automatic or manual</h2>
+    <p class="small"><b>Automatic:</b> a wildcard name already points at the edge, so every new app name just works. <b>Manual:</b> the stack panel lists the names and certificates to request. A brand-new name that does not answer yet does not fail the deploy: the environment shows <b>waiting for name</b> until it does. A name that served before and goes dark after a deploy does fail it.</p>
+    <p class="small"><b>Edge scheme and port:</b> when the edge does not listen on 443, for example a local Traefik on port 3280, set them on the Docker host so new apps get the right address and sign-in redirect (<code>https://myapp.apps.example.com:3280</code>). <span class="chip prog">next release</span></p>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 6. DOCKER (2/2) ============ -->
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 6, continued</div>
+    <h2 style="margin-top:0">Stack sizes: which containers run</h2>
+    <figure>
+      <svg viewBox="0 0 688 300">
+        <!-- headers -->
+        <rect class="wbox" x="2" y="2" width="214" height="44" rx="8"/><text class="b" x="14" y="22" style="font-size:15px">Small</text><text class="s" x="14" y="38">one container does everything</text>
+        <rect class="wbox" x="237" y="2" width="214" height="44" rx="8"/><text class="b" x="249" y="22" style="font-size:15px">Medium</text><text class="s" x="249" y="38">visitors and jobs split up</text>
+        <rect class="abox" x="472" y="2" width="214" height="44" rx="8"/><text class="b" x="484" y="22" style="font-size:15px">Large</text><text class="s" x="484" y="38">each job has its own containers</text>
+        <!-- small -->
+        <rect class="abox" x="2" y="58" width="214" height="32" rx="6"/><text class="b" x="12" y="79">all × 1</text><text class="end s" x="206" y="79">2 CPU · 3 GB</text>
+        <!-- medium -->
+        <rect class="abox" x="237" y="58" width="214" height="32" rx="6"/><text class="b" x="247" y="79">web × 2</text><text class="end s" x="441" y="79">2 CPU · 3 GB each</text>
+        <rect class="abox" x="237" y="98" width="214" height="32" rx="6"/><text class="b" x="247" y="119">worker × 1</text><text class="end s" x="441" y="119">2 CPU · 4 GB</text>
+        <!-- large -->
+        <rect class="abox" x="472" y="58" width="214" height="32" rx="6"/><text class="b" x="482" y="79">web × 3</text><text class="end s" x="676" y="79">2 CPU · 3 GB each</text>
+        <rect class="abox" x="472" y="98" width="214" height="32" rx="6"/><text class="b" x="482" y="119">worker × 1</text><text class="end s" x="676" y="119">2 CPU · 4 GB</text>
+        <rect class="abox" x="472" y="138" width="214" height="32" rx="6"/><text class="b" x="482" y="159">realtime × 2</text><text class="end s" x="676" y="159">1 CPU · 1 GB each</text>
+        <rect class="abox" x="472" y="178" width="214" height="32" rx="6"/><text class="b" x="482" y="199">importer × 1</text><text class="end s" x="676" y="199">2 CPU · 4 GB</text>
+        <rect x="472" y="218" width="214" height="32" rx="6" fill="#fff" stroke="#0a86ad" stroke-width="1.4" stroke-dasharray="5 4"/><text class="b" x="482" y="239" style="fill:#5b6b7c">exporter × 1</text><text class="end b a" x="676" y="239" style="font-size:10px">NEEDS AGENT 0.2.3</text>
+        <!-- redis -->
+        <rect class="box" x="2" y="262" width="214" height="32" rx="6"/><text class="s" x="12" y="283">+ Redis (in the stack, or your own)</text>
+        <rect class="box" x="237" y="262" width="214" height="32" rx="6"/><text class="s" x="247" y="283">+ Redis (in the stack, or your own)</text>
+        <rect class="box" x="472" y="262" width="214" height="32" rx="6"/><text class="s" x="482" y="283">+ Redis (in the stack, or your own)</text>
+      </svg>
+      <figcaption>At size large, web stops holding live connections; the realtime containers take them. A large stack therefore needs Traefik v3 at the edge.</figcaption>
+    </figure>
+    <h2>Settings and secrets</h2>
+    <ul class="small">
+      <li>Each Docker environment has <b>settings</b> (plain values, such as which database server to use) and <b>secrets</b> (passwords and keys). Secrets are stored encrypted, shown as ••••••, and arrive in the app as locked files.</li>
+      <li>The Hub fills in the app's own addresses and its hub token itself. The session secret and encryption key are generated on the first save and never regenerated by accident. Replacing the encryption key makes everything sealed with the old one unreadable, so it needs an explicit request.</li>
+      <li>Only known settings are accepted. Settings that could make the app load foreign code (such as program paths) are always refused.</li>
+      <li>Saved settings reach a running stack on its next deploy. <b>Apply now</b> deploys them straight away, checked like a promotion.</li>
+    </ul>
+    <h2>Deploy, check and roll back</h2>
+    <ul class="small">
+      <li>The Hub sends the stack to the agent, waits up to 30 minutes for Docker to finish, then the app must answer the right version twice in a row and pass its health checks.</li>
+      <li>A rollback redeploys the exact image and extensions the Hub recorded. The registry is not asked again.</li>
+      <li>A stack that runs cannot be lost by editing: the Hub refuses changes (such as renaming the environment) that would leave it orphaned. Remove the stack first.</li>
+      <li>Removing a stack keeps its stored data (volumes) unless you ask for them to go too.</li>
+    </ul>
+    <div class="note"><b class="lbl">Several machines, one copy of files.</b> By default each Docker machine keeps its own copy of an app's files. On a swarm with more than one machine, keep the stack on one machine or use shared storage. The Hub warns about this.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 7. DEDICATED VS SHARED (1/2) ============ -->
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 6, continued</div>
+    <h2 style="margin-top:0">Files on an NFS share</h2>
+    <div class="inshort"><b class="lbl">In short</b>A Hub stack keeps its files in a Docker volume the agent creates. With Hub agent 0.2.3 that volume can sit on an NFS export (a shared network folder) so every machine of the swarm sees the same files. Each stack gets a folder of its own, a stack can take over a folder that already holds files, and Redis never goes on the NFS.</div>
+    <h2 style="margin-top:10px">How it works with agent 0.2.3</h2>
+    <ul class="small">
+      <li>The agent's operator sets <code>HUB_AGENT_VOLUME_DRIVER</code> and <code>HUB_AGENT_VOLUME_OPTS_FILE</code> (for example <code>type=nfs</code>, <code>device=:/exports/nivaro</code>) and <code>HUB_AGENT_VOLUME_EXPORT_MOUNT</code>: where the agent's own container sees the same export, so it can look at a folder before it changes anything.</li>
+      <li>By default each stack's uploads sit in <code>&lt;export&gt;/&lt;stack&gt;/uploads</code>, mounted at <code>/app/uploads</code>. Two apps on one agent never share a folder.</li>
+      <li>The stack panel has a <b>Files</b> section: an <b>uploads folder</b> (take over an existing folder under the export; the agent never creates, changes or deletes it), a <b>files sub-folder</b>, and <b>run as</b> (start the app as uid 1000, the owner of existing files).</li>
+      <li>Before any deploy the agent checks the folder: no symbolic links, writable by uid 1000, not used by another stack, and no parent folder writable by others. A refusal names the reason.</li>
+      <li>Redis keeps its own volume and is never put on the NFS. On a swarm with several machines an operator label can pin Redis to one machine; without it, Redis starts empty if the agent moves.</li>
+      <li>Removing an NFS stack removes only Redis data. The files stay, and the dialog names the folder.</li>
+    </ul>
+    <h2 style="margin-top:10px">If the Hub ran EFP production on its own stack</h2>
+    <p class="small">Production keeps its files on the company NAS, in the Docker volume <code>shared_nfs</code>, folder <code>directus-uploads/</code> (about 152,000 files on 1 October). The API runs as uid 1000, which owns them. The Hub only watches production, so none of this changes until someone decides it should.</p>
+    <table class="t">
+      <tr><th style="width:74%">Need</th><th>With agent 0.2.3</th></tr>
+      <tr><td style="font-weight:400">Files on the NAS, seen by every machine</td><td><span class="chip ok">fits</span></td></tr>
+      <tr><td style="font-weight:400">Use the existing files as they are: set the uploads folder to <code>directus-uploads</code>, no sub-folder (the export root itself cannot be taken over)</td><td><span class="chip ok">fits</span></td></tr>
+      <tr><td style="font-weight:400">Container writes as uid 1000: set <b>run as</b> to app. With an export that squashes root, try it on a test stack first.</td><td><span class="chip prog">try first</span></td></tr>
+      <tr><td style="font-weight:400">One folder per stack, so two apps on one agent never share files</td><td><span class="chip ok">fits</span></td></tr>
+      <tr><td style="font-weight:400">Redis off the NAS</td><td><span class="chip ok">fits</span></td></tr>
+    </table>
+    <div class="note"><b class="lbl">Not yet proven on a real NAS.</b> The folder checks ran on a test file system and the Docker behaviour is from its documentation. Before a real app depends on it, mount the folder by hand once and deploy a test stack. An agent older than 0.2.3 mounted the export root itself: after upgrading, move the files into a folder and take that folder over, or the Hub refuses the stack with "layout changed". Only the people who administer the file server may write to the export root and the stack folders.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+<section class="page" data-title="Dedicated or shared?" data-desc="What is shared, what never is, and when to choose which">
+  <div class="pb">
+    <div class="kicker">Chapter 7</div>
+    <h1>Dedicated or shared?</h1>
+    <div class="inshort"><b class="lbl">In short</b><b>Dedicated</b> means an app gets its own stack. <b>Shared</b> means several small apps share one running Nivaro. Apps on a shared deployment still keep their own database, users, files, settings and encryption key: only the machinery is shared.</div>
+    <figure>
+      <svg viewBox="0 0 688 306">
+        <text class="b" x="0" y="18" style="font-size:14px">Dedicated: 2 small apps</text>
+        <rect class="box" x="210" y="4" width="112" height="22" rx="11"/><text class="mid b" x="266" y="19" style="font-size:11px">4 containers</text>
+        <rect class="frame" x="0" y="38" width="153" height="180" rx="10"/><text class="s" x="10" y="54">Stack of App A</text>
+        <rect class="abox" x="12" y="62" width="129" height="64" rx="8"/><text class="mid b" x="76" y="90">App A</text><text class="mid s" x="76" y="107">process (all)</text>
+        <rect class="box" x="12" y="138" width="129" height="64" rx="8"/><text class="mid b" x="76" y="166">Redis A</text><text class="mid s" x="76" y="183">memory store</text>
+        <rect class="frame" x="169" y="38" width="153" height="180" rx="10"/><text class="s" x="179" y="54">Stack of App B</text>
+        <rect class="abox" x="181" y="62" width="129" height="64" rx="8"/><text class="mid b" x="245" y="90">App B</text><text class="mid s" x="245" y="107">process (all)</text>
+        <rect class="box" x="181" y="138" width="129" height="64" rx="8"/><text class="mid b" x="245" y="166">Redis B</text><text class="mid s" x="245" y="183">memory store</text>
+        <text class="b" x="366" y="18" style="font-size:14px">Shared: the same 2 apps</text>
+        <rect class="abox" x="576" y="4" width="112" height="22" rx="11"/><text class="mid b a" x="632" y="19" style="font-size:11px">2 containers</text>
+        <rect class="frame" x="366" y="38" width="322" height="180" rx="10"/><text class="s" x="378" y="54">Shared deployment</text>
+        <rect class="abox" x="378" y="62" width="298" height="64" rx="8"/><text class="mid b" x="527" y="82">One process serves both apps</text>
+        <rect class="wbox" x="430" y="92" width="86" height="24" rx="12"/><text class="mid b" x="473" y="108">App A</text>
+        <rect class="wbox" x="538" y="92" width="86" height="24" rx="12"/><text class="mid b" x="581" y="108">App B</text>
+        <rect class="box" x="378" y="138" width="298" height="64" rx="8"/><text class="mid b" x="527" y="160">One Redis</text><text class="mid s" x="527" y="176">each app's keys kept apart</text><text class="mid s" x="527" y="192">one version · one upgrade for all</text>
+        <g class="ln dash"><line x1="76" y1="218" x2="76" y2="238"/><line x1="245" y1="218" x2="245" y2="238"/><line x1="473" y1="218" x2="473" y2="238"/><line x1="581" y1="218" x2="581" y2="238"/></g>
+        <path class="wbox" d="M54,244 v30 a22,6 0 0 0 44,0 v-30"/><ellipse class="wbox" cx="76" cy="244" rx="22" ry="6"/>
+        <text class="mid b" x="76" y="300" style="font-size:11px">Database A</text>
+        <path class="wbox" d="M223,244 v30 a22,6 0 0 0 44,0 v-30"/><ellipse class="wbox" cx="245" cy="244" rx="22" ry="6"/>
+        <text class="mid b" x="245" y="300" style="font-size:11px">Database B</text>
+        <path class="wbox" d="M451,244 v30 a22,6 0 0 0 44,0 v-30"/><ellipse class="wbox" cx="473" cy="244" rx="22" ry="6"/>
+        <text class="mid b" x="473" y="300" style="font-size:11px">Database A</text>
+        <path class="wbox" d="M559,244 v30 a22,6 0 0 0 44,0 v-30"/><ellipse class="wbox" cx="581" cy="244" rx="22" ry="6"/>
+        <text class="mid b" x="581" y="300" style="font-size:11px">Database B</text>
+      </svg>
+      <figcaption>Two small apps: four containers when each has its own stack, two when they share. The databases stay separate either way.</figcaption>
+    </figure>
+    <table class="t">
+      <tr><th style="width:50%">Shared by the apps on one deployment</th><th>Never shared, always per app</th></tr>
+      <tr><td style="font-weight:400">The running process (one, or a few copies of it)</td><td>The database</td></tr>
+      <tr><td style="font-weight:400">One Redis memory store</td><td>Users, roles and sign-in sessions</td></tr>
+      <tr><td style="font-weight:400">Computer power: CPU and memory</td><td>Files (each app has its own folder)</td></tr>
+      <tr><td style="font-weight:400">The Nivaro version</td><td>Settings and branding</td></tr>
+      <tr><td style="font-weight:400">Upgrades: one upgrade restarts every app on it</td><td>The encryption key</td></tr>
+      <tr><td style="font-weight:400">The list of allowed extensions, and a budget of database connections</td><td>The web address. A link or key made in one app is refused in another</td></tr>
+    </table>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 7. DEDICATED VS SHARED (2/2) ============ -->
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 7, continued</div>
+    <h2 style="margin-top:0">When to choose which</h2>
+    <div class="cols">
+      <div class="card acc"><h3>Choose shared when</h3><ul class="small">
+        <li>The apps are small or quiet, and there are several of them</li>
+        <li>They can all run the same Nivaro version and upgrade together</li>
+        <li>They need none of the features shared cannot do yet (chapter 10)</li>
+        <li>Their operators trust each other: one process holds every app's database connection</li>
+        <li>You want fewer containers to run and pay for</li>
+      </ul></div>
+      <div class="card"><h3>Choose dedicated when</h3><ul class="small">
+        <li>The app is heavy: many users, big imports, many integrations</li>
+        <li>It needs its own upgrade schedule or version</li>
+        <li>It must not be slowed or stopped by another app's problem</li>
+        <li>It uses an extension that is not marked safe for sharing</li>
+        <li>It needs a feature shared cannot do yet</li>
+      </ul></div>
+    </div>
+    <div class="note"><b class="lbl">A heavy app like EFP belongs on its own stack.</b> It has many users, many partner integrations, large imports and its own release rhythm. Sharing a process would tie its upgrades to other apps and let its load affect them.</div>
+    <h2>How a shared deployment is upgraded</h2>
+    <ol class="steps small">
+      <li>A Hub administrator picks a version. The plan lists every app on the deployment, because every one of them will restart.</li>
+      <li>For each app the plan checks that its earlier environment already ran this version, and that the app is healthy now. An administrator may override these per app; each override is logged.</li>
+      <li>After typing the deployment key, the Hub applies the new version and waits until every copy of the process runs it.</li>
+      <li>Each app's database is updated (two apps at a time). Until that is done, that app shows "This app is getting ready". A failure blocks only that app; the others keep working.</li>
+      <li>A rollback is a new run of an earlier version. It restores the program, not the database layout: an app that the newer version already updated keeps that layout.</li>
+    </ol>
+    <h2>Two kinds of shared deployment</h2>
+    <table class="t">
+      <tr><td style="width:170px">Run by the Hub</td><td>The Hub writes the stack through the agent, and upgrades and rolls it back. Small runs one API container, <b>all</b>, that does everything. Medium splits into web × 2, worker, importer and exporter; large adds a third web and realtime × 2. The split needs Hub agent 0.2.3.</td></tr>
+      <tr><td>Registered</td><td>Someone else runs it, for example their own pipeline. The Hub hands over the settings, shows what the deployment reports, and notes version changes it sees. With no GitLab connection named it only watches. If one is named, the Hub can upgrade and roll it back through that GitLab project: it commits the release and the version pin and plays the deploy job, and a rollback reruns the recorded one.</td></tr>
+    </table>
+    <h2>Fair use of the database</h2>
+    <p class="small">Each app on a shared deployment gets a fixed number of database connections (2 to 20, 5 by default). The deployment has a total budget (60 by default). The Hub refuses to place an app that would go over it.</p>
+    <h2>Adding an app</h2>
+    <p class="small">An environment that has never served can be <b>placed</b> straight onto a shared deployment. One that already serves people is <b>moved</b> instead (chapter 8), so its data and files come along safely.</p>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 8. MOVES (1/2) ============ -->
+<section class="page" data-title="Moving an app between homes" data-desc="Dedicated ↔ shared: steps, safety rules, what people notice">
+  <div class="pb">
+    <div class="kicker">Chapter 8</div>
+    <h1>Moving an app between dedicated and shared</h1>
+    <div class="inshort"><b class="lbl">In short</b>A move runs the same environment from a new home: from its own stack to a shared deployment, back again, or from one shared deployment to another. <b>The database never moves</b>: the new home opens the same one. Files are copied. The version does not change. Until the last moment, a move can be rolled back.</div>
+    <figure>
+      <svg viewBox="0 0 688 250">
+        <!-- bands -->
+        <rect class="box" x="16" y="8" width="284" height="28" rx="6"/><text class="mid b" x="158" y="27" style="font-size:11.5px">Old home serves people</text>
+        <rect class="abox" x="300" y="8" width="264" height="28" rx="6"/><text class="mid b" x="432" y="27" style="font-size:11.5px">Maintenance: nobody can save</text>
+        <rect class="solid" x="564" y="8" width="108" height="28" rx="6"/><text class="mid b w" x="618" y="27" style="font-size:11.5px">New home</text>
+        <!-- line + nodes -->
+        <line class="ln" x1="36" y1="78" x2="652" y2="78"/>
+        <g>
+          <circle class="wbox" cx="36" cy="78" r="15"/><text class="mid b" x="36" y="82">1</text>
+          <circle class="wbox" cx="124" cy="78" r="15"/><text class="mid b" x="124" y="82">2</text>
+          <circle class="wbox" cx="212" cy="78" r="15"/><text class="mid b" x="212" y="82">3</text>
+          <circle class="abox" cx="300" cy="78" r="15"/><text class="mid b" x="300" y="82">4</text>
+          <circle class="abox" cx="388" cy="78" r="15"/><text class="mid b" x="388" y="82">5</text>
+          <circle class="abox" cx="476" cy="78" r="15"/><text class="mid b" x="476" y="82">6</text>
+          <circle class="solid" cx="564" cy="78" r="15"/><text class="mid b w" x="564" y="82">7</text>
+          <circle class="solid" cx="652" cy="78" r="15"/><text class="mid b w" x="652" y="82">8</text>
+        </g>
+        <g>
+          <text class="mid b" x="36" y="114">Check</text><text class="mid s" x="36" y="130">plan still</text><text class="mid s" x="36" y="144">holds</text>
+          <text class="mid b" x="124" y="114">Place</text><text class="mid s" x="124" y="130">new home,</text><text class="mid s" x="124" y="144">kept frozen</text>
+          <text class="mid b" x="212" y="114">Copy files</text><text class="mid s" x="212" y="130">while still</text><text class="mid s" x="212" y="144">serving</text>
+          <text class="mid b" x="300" y="114">Maintenance</text><text class="mid s" x="300" y="130">old home frozen,</text><text class="mid s" x="300" y="144">last files copied</text>
+          <text class="mid b" x="388" y="114">Route</text><text class="mid s" x="388" y="130">the web name</text><text class="mid s" x="388" y="144">now points here</text>
+          <text class="mid b" x="476" y="114">Verify</text><text class="mid s" x="476" y="130">right version,</text><text class="mid s" x="476" y="144">right database</text>
+          <text class="mid b" x="564" y="114">Release</text><text class="mid s" x="564" y="130">new home opens;</text><text class="mid s" x="564" y="144">no way back</text>
+          <text class="mid b" x="652" y="114">Retire</text><text class="mid s" x="652" y="130">old home</text><text class="mid s" x="652" y="144">stopped</text>
+        </g>
+        <!-- rollback bracket -->
+        <path class="lnA" d="M22,170 v10 H550 v-10"/>
+        <text class="mid b a" x="286" y="200" style="font-size:12px">Any failure or Cancel before Release rolls the whole move back</text>
+        <path class="ln" d="M578,170 v10 H666 v-10"/>
+        <text class="mid s" x="622" y="200">no undo</text>
+        <text class="mid s" x="344" y="228">Shown: a move onto a shared deployment with automatic routing. A move to a dedicated stack builds the new stack</text><text class="mid s" x="344" y="243">after maintenance starts and then copies all files. Manual routing switches the name before maintenance.</text>
+      </svg>
+    </figure>
+    <table class="t small">
+      <tr><th style="width:120px">Step</th><th>What happens</th></tr>
+      <tr><td>Check</td><td>The environment is still where the move started. The Hub notes which database the old home uses, so it can prove the new home opens the same one.</td></tr>
+      <tr><td>Place</td><td>The new home is prepared in maintenance, so it cannot take any saves yet.</td></tr>
+      <tr><td>Copy files</td><td>The new home pulls the files straight from the old one while people keep working. Files never pass through the Hub.</td></tr>
+      <tr><td>Maintenance</td><td>The old home is frozen. The Hub waits for imports and exports to finish, then copies what changed since the first copy.</td></tr>
+      <tr><td>Route</td><td>The web name is switched to the new home. Automatic when both homes sit behind the same edge; otherwise a person does it from a ticket the Hub writes.</td></tr>
+      <tr><td>Verify</td><td>The name answers from the new home, with the right version, database and encryption key, and the app's health checks pass.</td></tr>
+      <tr><td>Release</td><td>The point of no return: the Hub records the new home, then lifts its maintenance.</td></tr>
+      <tr><td>Retire</td><td>The old home is stopped (its stack removed with its data kept, or the app dropped from the old shared deployment).</td></tr>
+    </table>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 8. MOVES (2/2) ============ -->
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 8, continued</div>
+    <h2 style="margin-top:0">Two safety rules the Hub never breaks</h2>
+    <div class="cols">
+      <div class="card acc"><h3>1. Never two writers on one database</h3><p class="small" style="margin:0">The new home starts frozen and opens only after the old home is frozen. A freeze is proven, not assumed: the Hub reads it back from every copy of the process. If two homes could ever save at the same time, data could be lost or mixed up.</p></div>
+      <div class="card acc"><h3>2. Never an app without a working home</h3><p class="small" style="margin:0">A rollback undoes in a fixed order: freeze the new home, undo the route, stop the new home, and only then lift the old home's maintenance. If the new home cannot be frozen or stopped, the Hub halts with the old home still frozen and asks a person to stop it.</p></div>
+    </div>
+    <h2>Before the move starts</h2>
+    <ul class="small">
+      <li>The Hub shows a plan: <b>blockers</b> (the move cannot start), <b>warnings</b> (things people will notice), a <b>checklist</b> of facts you vouch for, and the steps. The plan changes nothing.</li>
+      <li>You tick every required checklist item and type <code>app/environment</code> to start. If anything changed since the plan, the Hub refuses and shows the new plan.</li>
+      <li>Typical blockers: the new home runs another version; the Hub cannot prove both homes use the same database or encryption key; the app uses a feature shared deployments cannot do yet; the shared deployment's connection budget is full.</li>
+      <li>Pick a quiet time: the app is in maintenance for part of the move.</li>
+    </ul>
+    <h2>Routing the web name</h2>
+    <p class="small"><b>Automatic</b> when both homes sit behind the same edge on the same Docker driver: the Hub switches the name itself and nobody has to do anything. <b>Manual</b> otherwise: the Hub shows the exact request and waits up to 24 hours. With manual routing the app keeps serving from the old home while it waits, and only enters maintenance once the name answers from the new home.</p>
+    <h2>What people notice</h2>
+    <table class="t">
+      <tr><td style="width:190px">A short maintenance page</td><td>"This app is being updated", retrying every 30 seconds. Nobody can save during it, administrators included.</td></tr>
+      <tr><td>Sign in again, once</td><td>Sessions live in the old home's memory store, so everyone signs in again. Phone and connected-app sign-ins too.</td></tr>
+      <tr><td>Some links stop working</td><td>Links signed by the old home, such as export links, submission status links and action links in older emails. People can ask for new ones.</td></tr>
+      <tr><td>Unsaved drafts are dropped</td><td>Ask people to save open forms before the move.</td></tr>
+      <tr><td>The address stays the same</td><td>People use the same web address before and after.</td></tr>
+    </table>
+    <h2>If something goes wrong</h2>
+    <ul class="small">
+      <li>Any failure, or Cancel, before Release rolls the move back on its own, in the safe order above.</li>
+      <li>If the Hub itself restarts, the move shows <b>Interrupted</b> with two buttons: <b>Resume</b> (carry on from the stored step) and <b>Roll back</b>.</li>
+      <li>After Release nothing is rolled back. If the old home cannot be retired, the move still succeeds and a checklist item tells you to stop the old home yourself.</li>
+      <li>While a move is open, promotions, restarts and setting changes for that environment are refused, so nothing interferes.</li>
+    </ul>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 9. SIGN-IN ============ -->
+<section class="page" data-title="Sign-in via the Hub" data-desc="One login for all apps, with a safe fallback">
+  <div class="pb">
+    <div class="kicker">Chapter 9</div>
+    <h1>Sign-in via the Hub</h1>
+    <div class="inshort"><b class="lbl">In short</b>With sign-in via the Hub, people sign in with Microsoft once, at the Hub. Every other app that has opted in then lets them in without asking again. Each app still has its own users and roles: the Hub only proves who the person is. If the Hub is down, apps send people straight to Microsoft instead.</div>
+    <figure>
+      <svg viewBox="0 0 688 262">
+        <g>
+          <rect class="box" x="10" y="6" width="110" height="32" rx="8"/><text class="mid b" x="65" y="27">You</text>
+          <rect class="wbox" x="170" y="6" width="120" height="32" rx="8"/><text class="mid b" x="230" y="27">App A</text>
+          <rect class="abox" x="340" y="6" width="120" height="32" rx="8"/><text class="mid b" x="400" y="27">Hub</text>
+          <rect class="wbox" x="510" y="6" width="168" height="32" rx="8"/><text class="mid b" x="594" y="27">Microsoft</text>
+        </g>
+        <g class="ln dash"><line x1="65" y1="38" x2="65" y2="196"/><line x1="230" y1="38" x2="230" y2="196"/><line x1="400" y1="38" x2="400" y2="196"/><line x1="594" y1="38" x2="594" y2="196"/></g>
+        <line class="lnA" x1="65" y1="66" x2="227" y2="66" marker-end="url(#arrA)"/><text class="mid s" x="147" y="60">1. Continue with Microsoft</text>
+        <line class="lnA" x1="230" y1="92" x2="397" y2="92" marker-end="url(#arrA)"/><text class="mid s" x="315" y="86">2. who is this?</text>
+        <line class="lnA" x1="400" y1="118" x2="591" y2="118" marker-end="url(#arrA)"/><text class="mid s" x="497" y="112">3. sign in, only the first time</text>
+        <line class="ln dash" x1="594" y1="144" x2="403" y2="144" marker-end="url(#arr)"/><text class="mid s" x="497" y="138">4. Microsoft's proof</text>
+        <line class="ln dash" x1="400" y1="170" x2="233" y2="170" marker-end="url(#arr)"/><text class="mid s" x="315" y="164">5. Hub's note + the proof</text>
+        <text class="s" x="240" y="190">6. App A checks both itself,</text><text class="s" x="240" y="204">then applies its own rules</text>
+        <rect class="abox" x="10" y="216" width="668" height="40" rx="8"/>
+        <text class="b" x="24" y="240">Later, App B:</text>
+        <text x="118" y="240">App B asks the Hub, the Hub already knows you, you are in at once. No second Microsoft step.</text>
+      </svg>
+    </figure>
+    <div class="cols">
+      <div class="card"><h3>Safe by design</h3><ul class="small">
+        <li>Off for every app until it is turned on, app by app</li>
+        <li>The Hub never sends roles: each app decides what you may do</li>
+        <li>Microsoft's own proof travels along and each app checks it. A stolen Hub key alone cannot sign anyone in</li>
+        <li>Accounts are matched by Microsoft identity, never by email</li>
+      </ul></div>
+      <div class="card"><h3>When the Hub is down</h3><ul class="small">
+        <li>The app checks the Hub first (about 1.5 seconds). No answer: it sends you straight to Microsoft, with no error</li>
+        <li>The sign-in page always offers <b>"Trouble signing in? Sign in directly with Microsoft"</b></li>
+        <li>Nothing on the Hub can lock anyone out of an app, and app sessions that are open stay open</li>
+      </ul></div>
+    </div>
+    <h2>The app switcher</h2>
+    <div style="display:flex; gap:16px; align-items:flex-start">
+      <svg viewBox="0 0 250 120" style="width:250px; flex:none">
+        <rect class="box" x="0" y="0" width="250" height="30" rx="6"/><text class="b" x="10" y="20">App A</text>
+        <rect class="abox" x="160" y="5" width="82" height="20" rx="10"/><text class="mid b a" x="201" y="19" style="font-size:11px">Apps ▾</text>
+        <rect class="wbox" x="60" y="34" width="182" height="82" rx="6"/>
+        <text class="s" x="72" y="52">production</text>
+        <text x="72" y="72">App A</text><text class="end s" x="234" y="72">you are here</text>
+        <text x="72" y="92">App C</text>
+        <text x="72" y="110">App D</text>
+      </svg>
+      <ul class="small" style="flex:1">
+        <li>Lists the other apps you use in the same environment: production lists production.</li>
+        <li>Each entry opens that app's own sign-in, so the app's rules still apply.</li>
+        <li>It shows only after you have signed in through the Hub once. The Hub learns which apps you use from sign-ins only, never from app data.</li>
+        <li>Signing out of an app ends that app's session and can end your Hub session too. Other apps stay signed in until their own sign-out.</li>
+      </ul>
+    </div>
+    <p class="small muted">On a shared deployment this works per app since 0.3.215: each app has its own Hub sign-in client. The direct Microsoft fallback there still uses the deployment's one Microsoft registration (chapter 10).</p>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 10. SHARED: WHAT WORKS ============ -->
+<section class="page" data-title="What works on a shared deployment" data-desc="Everything per app now, and what is still open">
+  <div class="pb">
+    <div class="kicker">Chapter 10</div>
+    <h1>What works on a shared deployment</h1>
+    <div class="inshort"><b class="lbl">In short</b>Since Nivaro 0.3.215 a shared deployment runs everything a dedicated app can do, each app with its own data and settings. Only a few things are still open (next page). A move onto a home older than 0.3.215 is still blocked by the features that home lacks.</div>
+    <h2>Works now</h2>
+    <table class="t">
+      <tr><th style="width:74%">Feature, per app</th><th>Status</th></tr>
+      <tr><td style="font-weight:400">Staged imports. Rows load one by one: the fast bulk loader is not available.</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">Scheduled reports, retention policies, sync jobs and scheduled flows</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">Microsoft directory lookups and sync, with the app's own Microsoft app registration</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">Teams bot, set up in the app's own settings</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">Phone push (each app connects its own relay) and phone sign-in</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">Automatic mail retry, live SLA (deadline) updates, the weekly AI summary in the daily digest</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">Sign-in via the Hub and the app switcher, with the app's own Hub client</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">GitLab issue sync, with each app's own switch (a server-wide Off switch beats it)</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400">Separate containers: web, worker, importer and exporter at medium and large, plus realtime × 2 at large</td><td><span class="chip prog">needs agent 0.2.3</span></td></tr>
+    </table>
+    <p class="small muted">The separate containers wait on publishing the Hub agent; the Nivaro side shipped in 0.3.212. Until the agent is out, a shared deployment runs one API container, <b>all</b>, at every size.</p>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 10, continued</div>
+    <h2 style="margin-top:0">Works now: what used to be on the "not yet" list</h2>
+    <table class="t">
+      <tr><th style="width:74%">Feature, on a shared deployment</th><th>Status</th></tr>
+      <tr><td style="font-weight:400"><b>Flow script steps.</b> Each step runs in a separate locked-down process: no files, no network, no secrets, a memory and time limit. Off by default; an operator turns it on per deployment, because the network block is enforced by the program, not by the operating system.</td><td><span class="chip prog">operator opt-in</span></td></tr>
+      <tr><td style="font-weight:400"><b>Apps on SQLite</b>, one folder per app on the deployment's uploads volume, on a small shared deployment. A move carries the file, checked end to end.</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400"><b>Files in cloud storage</b> (S3, Azure) set up for an environment, and <b>session recordings</b>, both copied along by a move</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400"><b>Traffic Map</b> and the traffic section of the daily digest, counted per app</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400"><b>Outside-write watch</b> (changes written straight into the database by other systems), per app</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400"><b>Huddle relay</b> for calls and <b>mail settings from the server</b> (copied into the app when it moves)</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400"><b>Creating a brand-new app</b> straight onto Docker, or onto a shared deployment, without going through GitLab</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400"><b>Upgrading a shared deployment through GitLab</b>: the Hub commits the release and plays the deploy job; a rollback reruns the recorded one</td><td><span class="chip ok">works</span></td></tr>
+      <tr><td style="font-weight:400"><b>Files on NFS</b>: a folder per stack, a folder taken over, a sub-folder, run as uid 1000 (chapter 6)</td><td><span class="chip prog">needs agent 0.2.3</span></td></tr>
+    </table>
+    <h2>Still open</h2>
+    <table class="t">
+      <tr><th style="width:74%">What is left</th><th>Status</th></tr>
+      <tr><td style="font-weight:400"><b>Direct Microsoft sign-in callbacks, per app.</b> On a shared deployment the "Sign in directly with Microsoft" fallback still goes through the deployment's one Microsoft registration, not one per app.</td><td><span class="chip not">open</span></td></tr>
+      <tr><td style="font-weight:400"><b>Config promotion cannot carry layouts or pipelines</b> yet (ids differ between environments). Forms, flows, payloads, procedures, roles and settings can be promoted.</td><td><span class="chip not">open</span></td></tr>
+      <tr><td style="font-weight:400"><b>A move between hosts that relies on Traefik alone</b> (no edge both homes share) is refused. A move to another host needs an old home that also answers on a published port of its own.</td><td><span class="chip not">open</span></td></tr>
+      <tr><td style="font-weight:400"><b>The custom-query "execute" route</b> does not check the caller's permission first. This is older than 0.3.215 and is being fixed on its own.</td><td><span class="chip not">open</span></td></tr>
+    </table>
+    <div class="note"><b class="lbl">Tell people before a move.</b> Most gaps show up in the move plan. A move to a home older than 0.3.215 still stops on the features that home lacks. Flow script steps stay off on a shared deployment until the operator switches them on.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 11. NEW IN 0.3.215 ============ -->
+<section class="page" data-title="New in 0.3.215" data-desc="Every new Hub tool, one short card each">
+  <div class="pb">
+    <div class="kicker">Chapter 11</div>
+    <h1>New in 0.3.215</h1>
+    <div class="inshort"><b class="lbl">In short</b>This release adds a day-to-day toolkit around the promote, move and create features of the earlier chapters: release planning, watching, scaling, incidents, security and people. Everything lives in the Apps hub, in tab groups. The Hub still never reads an app's records, and anything that writes to an app is off until an administrator turns it on. Run <b>0.3.216 or later</b>: the 0.3.215 image does not start.</div>
+    <h2>What you need first</h2>
+    <table class="t">
+      <tr><th style="width:34%">Requirement</th><th>Why</th></tr>
+      <tr><td>Hub agent 0.2.3</td><td style="font-weight:400">Files on NFS (a folder per stack, a taken-over folder, run as uid 1000), the Redis settings, and separate containers.</td></tr>
+      <tr><td>Hub agent 0.2.4</td><td style="font-weight:400">Scaling: changing the copies and size of a container role without a redeploy.</td></tr>
+      <tr><td>Apps on 0.3.216 or later</td><td style="font-weight:400">Moves between homes, and every feature that asks the app something over its Hub link (smoke checks, usage, config promotion, break-glass, backups, clone).</td></tr>
+    </table>
+    <h2>Release, verify and promote</h2>
+    <div class="cols">
+      <div class="card"><h3>Releases</h3><ul class="small">
+        <li>A <b>release train</b> takes one version through the environments in order, with a soak time and a readiness check between steps. You can skip or abort a step.</li>
+        <li><b>Scheduled promotions</b> start at a set time; <b>freeze windows</b> (one-off or every month end) refuse promotions, upgrades and moves. Rollbacks are never frozen.</li>
+        <li><b>Automatic rollback</b> when the error rate, crashes or readiness cross a limit after a deploy. <b>Release notes</b> list what each deploy changed.</li>
+      </ul></div>
+      <div class="card"><h3>Change calendar, windows, checklists</h3><ul class="small">
+        <li>One <b>calendar</b> of deploys, trains, moves, freezes and planned maintenance, also as a calendar file.</li>
+        <li><b>Deploy windows</b> say when an app may be promoted (weekly, in the app's time zone). An admin can start outside one with a written reason, never during a freeze.</li>
+        <li><b>Checklists</b> must be ticked before a production promote, move or shared upgrade.</li>
+      </ul></div>
+      <div class="card"><h3>Smoke checks and extension versions</h3><ul class="small">
+        <li>After every deploy, move and upgrade the Hub runs the checks you saved for that environment: a web page, a signed-in read, or a saved query. A failure notifies, or rolls back.</li>
+        <li>The <b>extension manager</b> shows which version of each extension every environment runs and lets you promote one on its own.</li>
+      </ul></div>
+      <div class="card"><h3>Config promotion<span class="chip not" style="margin-left:6px;vertical-align:1px">off by default</span></h3><ul class="small">
+        <li>Move an app's forms, flows, payload templates, procedures, roles and settings from one environment to another: plan, type the key, apply, and undo the newest one.</li>
+        <li>Secrets and per-environment rows never travel. Layouts and pipelines cannot be carried yet.</li>
+      </ul></div>
+    </div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 11, continued</div>
+    <h2 style="margin-top:0">Watch, run and insight</h2>
+    <div class="cols">
+      <div class="card"><h3>Fleet, uptime and alerts</h3><ul class="small">
+        <li>Every app and environment on one table: version, how far behind, health, readiness, uptime and this month's target.</li>
+        <li>Alerts when versions drift apart or an environment has not been deployed for too long. A monthly uptime report goes to owners.</li>
+      </ul></div>
+      <div class="card"><h3>Capacity and scaling</h3><ul class="small">
+        <li>See how busy each shared deployment and app is, which apps fit on a shared deployment and which have outgrown it, and set limits per app.</li>
+        <li><b>Scaling</b> changes the copies and size of each container role by hand, or by a rule that scales on load. Needs Hub agent 0.2.4.</li>
+      </ul></div>
+      <div class="card"><h3>Hosts, regions, costs, federation</h3><ul class="small">
+        <li>Group Docker hosts into regions, see what runs where and move an environment to another host.</li>
+        <li><b>Costs</b> charge each app to a department and cost centre, with a CSV. Add other Hubs to see their fleets here, read only.</li>
+      </ul></div>
+      <div class="card"><h3>Incidents, on-call, status pages</h3><ul class="small">
+        <li><b>Incident mode</b> opens a freeze, a banner in the app and a page to whoever is on call, with a timeline and a post-mortem draft.</li>
+        <li><b>On-call</b> is a weekly rota with escalation. <b>Status pages</b> are a public link or an internal page, showing only an overall state and uptime.</li>
+      </ul></div>
+      <div class="card"><h3>Health, usage, dependencies, digest, Ask the Hub</h3><ul class="small">
+        <li>A 0 to 100 <b>health score</b>, <b>usage</b> (people and screens, counts only, never for fewer than five people) and a <b>dependency map</b> of the hosts each app calls.</li>
+        <li>A weekly <b>digest</b> for owners. <b>Ask the Hub</b> answers questions from the Hub's own data and can read and plan, never change.</li>
+      </ul></div>
+      <div class="card"><h3>Access reviews, compliance, scan, TLS, break-glass</h3><ul class="small">
+        <li>Owners review who holds admin and roles in each environment and keep or remove them, with evidence you can export. A compliance pack bundles a period's records.</li>
+        <li>An <b>image scan</b> and a <b>certificate and name watch</b> warn early. <b>Break-glass</b> gives one person temporary admin: requested, approved, and taken back automatically.</li>
+      </ul></div>
+    </div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+<section class="page">
+  <div class="pb">
+    <div class="kicker">Chapter 11, continued</div>
+    <h2 style="margin-top:0">Security, people, data and build</h2>
+    <div class="cols">
+      <div class="card"><h3>People, offboarding, owner rules</h3><ul class="small">
+        <li>A directory of who signs in where. <b>Offboard everywhere</b> blocks the person at the Hub and suspends them in every app, deleting nothing.</li>
+        <li>Owners can deploy production only when an administrator switches that on for the app.</li>
+      </ul></div>
+      <div class="card"><h3>Backups and data care<span class="chip not" style="margin-left:6px;vertical-align:1px">off by default</span></h3><ul class="small">
+        <li>Database and file backups on a schedule, a <b>restore drill</b> that proves a backup restores, an <b>environment refresh</b> (copy a higher environment down, never into production) and a <b>move rehearsal</b>.</li>
+        <li>Each environment must be opted in as a refresh target. Everything here is a Hub switch that is off until an administrator turns it on.</li>
+      </ul></div>
+      <div class="card"><h3>Issues, storage, secrets</h3><ul class="small">
+        <li><b>Issues</b> groups crashes and errors across all apps, without stacks or names.</li>
+        <li><b>Storage</b> shows how full each host's volumes and each app's files are. <b>Secrets</b> lists what the Hub holds, reminds you when one is due and helps rotate it.</li>
+      </ul></div>
+      <div class="card"><h3>Templates, clone, retire</h3><ul class="small">
+        <li>Pick an <b>app template</b> on Create app. <b>Clone</b> captures an app's structure (credentials emptied, never copied) as a template.</li>
+        <li>A <b>retirement wizard</b> freezes, exports, notifies, removes and archives an app, each step signed off, with undo until removal.</li>
+      </ul></div>
+      <div class="card"><h3>Hub API</h3><ul class="small">
+        <li>Every Hub action is available over the REST API, GraphQL, the SDK and MCP tools, with API-key scopes <b>hub:read</b> and <b>hub:write</b>.</li>
+        <li>Connected assistants can read and plan, never write. Only on a Hub, and marked "Hub mode only" in the public docs.</li>
+      </ul></div>
+      <div class="card"><h3>Hub look</h3><ul class="small">
+        <li>A standalone Hub has its own name, logo, favicon, amber accent and sign-in page, and colours environments (production warm red, staging violet, development teal).</li>
+        <li>A regular install, and a Hub that also holds its own app data, look exactly as before.</li>
+      </ul></div>
+      <div class="card"><h3>Tab groups</h3><ul class="small">
+        <li>The Apps hub groups its tabs: Apps, Deploy, Run, Data, Watch, People and access, Build. Fleet, Shared deployments and People are also in the top bar of a standalone Hub.</li>
+        <li>Every tab keeps its address, such as <code>/hub/fleet</code>.</li>
+      </ul></div>
+    </div>
+    <div class="note"><b class="lbl">Off until you turn it on.</b> Config promotion, backups, restore drills, environment refresh and move rehearsal need a Hub switch. A refresh also needs a per-environment opt-in and never targets production. Flow script steps on a shared deployment need the operator's opt-in. Break-glass, offboarding and every change to an app need an administrator on their own signed-in session, not an API key.</div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 11. WORKED EXAMPLE ============ -->
+<section class="page" data-title="A worked example: EFP and example Pole" data-desc="One Hub that watches a big app and fully runs a small one">
+  <div class="pb">
+    <div class="kicker">Chapter 12</div>
+    <h1>A worked example: EFP and example Pole</h1>
+    <div class="inshort"><b class="lbl">In short</b>One Hub can treat apps very differently. It only <b>watches</b> EFP, a large app that keeps its own deploy pipelines. It fully <b>runs</b> example Pole, a small app: its own stack first, then moved onto a shared deployment.</div>
+    <figure>
+      <svg viewBox="0 0 688 404">
+        <!-- LEFT: EFP -->
+        <text class="b" x="0" y="16" style="font-size:14px">EFP: the Hub watches</text>
+        <rect class="box" x="0" y="30" width="322" height="42" rx="8"/>
+        <text class="mid b" x="161" y="48">GitLab deploy pipelines</text><text class="mid s" x="161" y="63">EFP's own repository deploys API + portal</text>
+        <g class="ln"><line x1="54" y1="72" x2="54" y2="100" marker-end="url(#arr)"/><line x1="161" y1="72" x2="161" y2="100" marker-end="url(#arr)"/><line x1="268" y1="72" x2="268" y2="100" marker-end="url(#arr)"/></g>
+        <g>
+          <rect class="wbox" x="4" y="104" width="100" height="104" rx="8"/><text class="mid b" x="54" y="124" style="font-size:11px">development</text>
+          <rect class="wbox" x="111" y="104" width="100" height="104" rx="8"/><text class="mid b" x="161" y="124" style="font-size:11px">staging</text>
+          <rect class="abox" x="218" y="104" width="100" height="104" rx="8"/><text class="mid b" x="268" y="124" style="font-size:11px">production</text>
+          <rect class="box" x="16" y="136" width="76" height="24" rx="12"/><text class="mid s" x="54" y="152">API</text>
+          <rect class="box" x="16" y="168" width="76" height="24" rx="12"/><text class="mid s" x="54" y="184">Portal</text>
+          <rect class="box" x="123" y="136" width="76" height="24" rx="12"/><text class="mid s" x="161" y="152">API</text>
+          <rect class="box" x="123" y="168" width="76" height="24" rx="12"/><text class="mid s" x="161" y="184">Portal</text>
+          <rect class="wbox" x="230" y="136" width="76" height="24" rx="12"/><text class="mid s" x="268" y="152">API</text>
+          <rect class="wbox" x="230" y="168" width="76" height="24" rx="12"/><text class="mid s" x="268" y="184">Portal</text>
+        </g>
+        <g class="lnA dash"><line x1="54" y1="208" x2="140" y2="262"/><line x1="161" y1="208" x2="161" y2="262"/><line x1="268" y1="208" x2="182" y2="262"/></g>
+        <text class="s" x="4" y="252">reads status</text>
+        <rect class="abox" x="56" y="264" width="210" height="56" rx="10"/>
+        <text class="mid b" x="161" y="288">Nivaro Hub</text><text class="mid s" x="161" y="306">status and deploy history</text>
+        <rect class="wbox" x="56" y="334" width="210" height="30" rx="15"/>
+        <circle cx="76" cy="349" r="7" fill="#b8c3cd"/>
+        <text class="s" x="90" y="353">"Hub deploys this": off</text>
+        <text class="s" x="0" y="388">Watch only today. The switch can be turned</text>
+        <text class="s" x="0" y="402">on per environment when the Hub takes over.</text>
+
+        <!-- RIGHT: Pole -->
+        <text class="b" x="366" y="16" style="font-size:14px">example Pole: the Hub runs it</text>
+        <rect class="frame" x="366" y="30" width="322" height="372" rx="12"/>
+        <text class="s" x="380" y="48">one Mac used for testing</text>
+        <rect class="abox" x="380" y="58" width="134" height="44" rx="8"/><text class="mid b" x="447" y="78">Nivaro Hub</text><text class="mid s" x="447" y="94">plans, checks</text>
+        <rect class="wbox" x="540" y="58" width="134" height="44" rx="8"/><text class="mid b" x="607" y="78">Hub agent</text><text class="mid s" x="607" y="94">talks to Docker</text>
+        <line class="lnA" x1="515" y1="80" x2="537" y2="80" marker-end="url(#arrA)"/>
+        <line class="ln" x1="575" y1="103" x2="450" y2="146" marker-end="url(#arr)"/>
+        <line class="lnA" x1="612" y1="103" x2="612" y2="146" marker-end="url(#arrA)"/>
+        <text class="s" x="520" y="134">deploys</text>
+        <rect class="wbox" x="380" y="150" width="124" height="92" rx="8"/>
+        <text class="b" x="392" y="172">1. Own stack</text><text class="s" x="392" y="192">Pole API container</text><text class="s" x="392" y="208">+ its own Redis</text><text class="s" x="392" y="228">first home</text>
+        <rect class="abox" x="550" y="150" width="124" height="92" rx="8"/>
+        <text class="b" x="560" y="172">2. mac-shared</text><text class="s" x="560" y="192">shared API container</text><text class="s" x="560" y="208">(role all) + Redis</text><text class="s" x="560" y="228">serves many apps</text>
+        <line class="lnA" x1="506" y1="206" x2="547" y2="206" marker-end="url(#arrA)"/>
+        <text class="mid b a" x="526" y="196" style="font-size:10.5px">move</text>
+        <rect class="box" x="380" y="266" width="294" height="40" rx="8"/>
+        <text class="mid b" x="527" y="284">Edge (Traefik)</text><text class="mid s" x="527" y="299">same web name before and after the move</text>
+        <line class="ln dash" x1="442" y1="264" x2="442" y2="245" marker-end="url(#arr)"/>
+        <line class="lnA" x1="612" y1="264" x2="612" y2="245" marker-end="url(#arrA)"/>
+        <path class="wbox" d="M392,328 v34 a22,6 0 0 0 44,0 v-34"/><ellipse class="wbox" cx="414" cy="328" rx="22" ry="6"/>
+        <text class="b" x="450" y="342">Pole's database</text>
+        <text class="s" x="450" y="358">never moves: both homes</text>
+        <text class="s" x="450" y="372">open this same one</text>
+      </svg>
+    </figure>
+    <div class="cols">
+      <div class="card small"><h3>EFP in practice</h3>Three environments (development, staging, production), each with two parts: the API and the portal. EFP's own GitLab pipelines deploy them. The Hub was adopted read-only, so it shows versions, health and deploy history, and changes nothing.</div>
+      <div class="card small"><h3>example Pole in practice</h3>The Hub, its agent and a Traefik edge on one test machine. Pole first ran on its own stack. It was then moved onto <b>mac-shared</b>: files copied, database left in place, same web name. With both homes behind the same edge and agent, the Hub can switch the name itself. In box 2 the one API container (<code>mac-shared_all</code>) served Pole and would serve any other app placed there. The test ended on 24 November: Pole was taken off the Hub and mac-shared stopped.</div>
+    </div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<!-- ============ 12. CHEAT SHEET ============ -->
+<section class="page" data-title="Cheat sheet" data-desc="The whole guide on one page">
+  <div class="pb">
+    <div class="kicker">Chapter 13</div>
+    <h1 style="margin-bottom:10px">Cheat sheet</h1>
+    <div class="cheat">
+      <div class="card acc span2"><h3>The idea in one line</h3>The Hub is Nivaro in hub mode: one control tower that lists, deploys, creates, moves and signs people in to many Nivaro apps, without ever reading their data.</div>
+      <div class="card"><h3>Three promises</h3><ul>
+        <li>Never reads or changes an app's records</li>
+        <li>A Hub that is down never stops sign-in or work</li>
+        <li>Never two writers on one database</li></ul></div>
+      <div class="card"><h3>Who can do what</h3><ul>
+        <li><b>Hub admin:</b> every app's lifecycle, drivers, targets, databases</li>
+        <li><b>Owner:</b> own app only: promote, roll back, sign-in</li>
+        <li><b>Inside an app:</b> only the app's own roles count</li></ul></div>
+      <div class="card"><h3>Status</h3><ul>
+        <li><b>Running</b>: answered, healthy</li>
+        <li><b>Running with warnings</b>: some checks fail</li>
+        <li><b>Not answering</b>: nothing within 8 s</li>
+        <li><b>Hub link refused</b>: token missing or wrong</li></ul></div>
+      <div class="card"><h3>Promote and roll back</h3><ul>
+        <li>Plan → Confirm (type key) → Run → Check</li>
+        <li>Only versions the earlier environment ran</li>
+        <li>API first, portal second; rollback the reverse</li>
+        <li>Needs "The Hub deploys this environment" on</li></ul></div>
+      <div class="card"><h3>Stack sizes</h3><ul>
+        <li><b>Small:</b> all × 1</li>
+        <li><b>Medium:</b> web × 2, worker × 1</li>
+        <li><b>Large:</b> web × 3, worker × 1, realtime × 2, importer × 1 (+ exporter × 1 with Hub agent 0.2.3)</li>
+        <li>Plus Redis, in the stack or your own</li></ul></div>
+      <div class="card"><h3>Dedicated or shared</h3><ul>
+        <li><b>Shared:</b> small, quiet apps; one version; fewer containers</li>
+        <li><b>Dedicated:</b> heavy apps (like EFP), own schedule, full features</li>
+        <li>Database, users, files, settings, key: never shared</li></ul></div>
+      <div class="card"><h3>A move</h3><ul>
+        <li>Check → Place → Copy files → Maintenance → Route → Verify → Release → Retire</li>
+        <li>Database stays put, version stays the same</li>
+        <li>People: short maintenance, sign in again, save drafts first</li></ul></div>
+      <div class="card"><h3>Sign-in</h3><ul>
+        <li>Once at the Hub, then every opted-in app</li>
+        <li>Hub down: straight to Microsoft</li>
+        <li>Always there: "Sign in directly with Microsoft"</li></ul></div>
+      <div class="card"><h3>Create an app</h3><ul>
+        <li>Set up once: target, database server</li>
+        <li>Fill in the form → Plan (writes nothing) → Create</li>
+        <li>Database → Repository → Variables → Config → Deploy → Name → Link → Admin</li></ul></div>
+      <div class="card"><h3>Where to look in the Hub</h3><ul>
+        <li><code>/hub</code> Apps · <code>/hub/releases</code> Deploy</li>
+        <li><code>/hub/shared</code> · <code>/hub/scale</code> Run</li>
+        <li><code>/hub/fleet</code> · <code>/hub/incidents</code> Watch</li>
+        <li><code>/hub/people</code> · <code>/hub/signin</code> access</li></ul></div>
+      <div class="card span2"><h3>Settings for engineers</h3>
+        <b>On the Hub:</b> <code>HUB=on</code> and an <code>ENCRYPTION_KEY</code> (secrets are sealed with it). A Hub with no app tables of its own shows only the Hub pages in its menu (0.3.217). &nbsp;
+        <b>On an app:</b> <code>HUB_TOKEN</code> (opens the hub link, 32+ characters), <code>HUB_URL</code> (the Hub's address, for sign-in and the switcher), and for sign-in via the Hub <code>HUB_CLIENT_ID</code>, <code>HUB_CLIENT_SECRET</code>, <code>HUB_IDP_AUDIENCE</code>; <code>HUB_SIGNIN=off</code> turns it off for one app. &nbsp;
+        <b>On a shared deployment:</b> <code>HUB_SHARED_DEPLOYMENT</code> and <code>HUB_DEPLOYMENT_TOKEN</code>.
+        &nbsp;<b>Break-glass sign-in:</b> <code>/api/auth/login?direct=1</code> on the app.</div>
+    </div>
+  </div>
+  <div class="pf"><span>Nivaro Hub, explained</span><span class="pnum"></span></div>
+</section>
+
+<script>
+  (function () {
+    var pages = document.querySelectorAll('.page');
+    var toc = document.getElementById('toc');
+    var n = 0;
+    pages.forEach(function (pg, i) {
+      var num = i + 1;
+      var slot = pg.querySelector('.pnum');
+      if (slot) slot.textContent = num;
+      var title = pg.getAttribute('data-title');
+      if (title) {
+        n += 1;
+        var li = document.createElement('li');
+        li.innerHTML = '<span class="n">' + n + '</span><span class="t">' + title +
+          '<span class="d">' + (pg.getAttribute('data-desc') || '') + '</span></span><span class="p">' + num + '</span>';
+        toc.appendChild(li);
+      }
+    });
+  })();
+</script>
+</body>
+</html>
