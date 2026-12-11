@@ -288,6 +288,15 @@ function routed(go: () => void) {
 }
 
 /** Width of an element, kept current (falls back where ResizeObserver is missing). */
+/** A refused request's path may hold a malformed escape: no record rather than a crash. */
+function safeDecode(seg: string): string | null {
+  try {
+    return decodeURIComponent(seg)
+  } catch {
+    return null
+  }
+}
+
 /** A touch-first device (no hover, no Shift): the hints say tap, not drag. */
 function useCoarsePointer(): boolean {
   const [coarse] = useState(
@@ -892,7 +901,8 @@ function buildDay(
 
   for (const [i, b] of (d.blocked ?? []).entries()) {
     const m = /\/items\/([A-Za-z_][\w]*)\/([^/?]+)/.exec(b.path)
-    const rec = m ? { collection: m[1], item: decodeURIComponent(m[2]) } : undefined
+    const item = m ? safeDecode(m[2]) : null
+    const rec = m && item != null ? { collection: m[1], item } : undefined
     events.push({
       id: `blocked-${i}-${b.at}`,
       lane: 'blocked',

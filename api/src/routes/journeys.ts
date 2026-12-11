@@ -541,7 +541,15 @@ export async function journeyRoutes(app: FastifyInstance) {
     for (const e of data.edits ?? []) addRef(e.collection, e.item)
     for (const b of data.blocked ?? []) {
       const m = /\/items\/([A-Za-z_]\w*)\/([^/?]+)/.exec(b.path)
-      if (m) addRef(m[1], decodeURIComponent(m[2]))
+      if (!m) continue
+      // A refused request may carry a malformed escape: skip it, never fail the day.
+      let item: string
+      try {
+        item = decodeURIComponent(m[2])
+      } catch {
+        continue
+      }
+      addRef(m[1], item)
     }
     const refList = [...refs.values()].slice(0, LABEL_LIMITS.refs)
     const labels =

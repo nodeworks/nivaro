@@ -71,12 +71,12 @@ let host: HTMLDivElement
 const calls: Array<{ path: string; params?: Record<string, unknown> }> = []
 const navigate = vi.fn()
 
-async function mount() {
+async function mount(day: Record<string, unknown> = DAY) {
   const client = {
     request: vi.fn(async (cmd: { _path: string; _params?: Record<string, unknown> }) => {
       calls.push({ path: cmd._path, params: cmd._params })
       if (cmd._path.startsWith('/journeys/days/')) return { data: [] }
-      return { data: DAY }
+      return { data: day }
     })
   }
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -157,5 +157,22 @@ describe('DayTimelineCard', () => {
     expect(tick?.getAttribute('aria-label')).toMatch(/Submit \(Draft → Submitted\)/)
     act(() => tick?.click())
     expect(navigate).toHaveBeenCalledWith('/collections/orders/7')
+  })
+
+  it('draws a refused request whose path holds a malformed escape', async () => {
+    await mount({
+      ...DAY,
+      blocked: [
+        {
+          at: '2026-10-10T09:30:00.000Z',
+          method: 'PATCH',
+          path: '/api/items/orders/%E0%A4%A',
+          status: 403,
+          reason: null,
+          collection: 'orders'
+        }
+      ]
+    })
+    expect(host.querySelector('[data-day-lane="blocked"]')).not.toBeNull()
   })
 })
