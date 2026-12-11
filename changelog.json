@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-11T02:06:25.891Z",
+  "generated_at": "2026-12-11T17:12:11.252Z",
   "releases": [
+    {
+      "version": "0.3.276",
+      "tag": "v0.3.276",
+      "date": "2026-12-11T12:11:44-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "grid",
+              "text": "addendum view lists proposed lines in the grid's sort order",
+              "hash": "c2c5bd2be"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.275",
       "tag": "v0.3.275",
-      "date": "2026-12-10T21:06:05-05:00",
+      "date": "2026-12-10T21:06:25-05:00",
       "sections": [
         {
           "label": "Added",
