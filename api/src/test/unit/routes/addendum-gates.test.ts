@@ -51,6 +51,8 @@ vi.mock('../../../services/workflow-transitions.js', () => ({
   resolveTransitionTarget: vi.fn(async (id: string) => ({ id: landing.to ?? id }))
 }))
 vi.mock('../../../services/instance-start.js', () => ({ writeStartHistory: vi.fn(async () => {}) }))
+const fireAfterMove = vi.hoisted(() => vi.fn())
+vi.mock('../../../services/transition-after-move.js', () => ({ fireAfterMove }))
 vi.mock('../../../services/record-access.js', () => ({
   compileAccessGates: vi.fn(async () => ({})),
   visibleIds: vi.fn(
@@ -142,6 +144,21 @@ describe('POST / (create)', () => {
     expect(res.statusCode).toBe(201)
     const started = inserts.find((i) => i.table === 'nivaro_workflow_instances')
     expect(started?.row).toMatchObject({ collection: 'nivaro_addendums', current_state: 'L2' })
+  })
+  it('tells after-move hooks the addendum started in its skip-resolved step, as the author', async () => {
+    landing.to = 'L2'
+    const res = await call('POST', '/', { ...create, workflow_template_id: 'tpl-add' })
+    expect(res.statusCode).toBe(201)
+    expect(fireAfterMove).toHaveBeenCalledTimes(1)
+    expect(fireAfterMove).toHaveBeenCalledWith({
+      collection: 'nivaro_addendums',
+      item: '3',
+      fromState: null,
+      toState: { id: 'L2' },
+      transitionId: null,
+      automatic: false,
+      user: { id: 'u-paul', role: 'role-approver' }
+    })
   })
   it('starts in the start step itself when it is not skipped', async () => {
     const res = await call('POST', '/', { ...create, workflow_template_id: 'tpl-add' })

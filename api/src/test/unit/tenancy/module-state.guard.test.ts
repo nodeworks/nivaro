@@ -1465,6 +1465,7 @@ const LEFT_ON_LEAVE: Record<string, string> = {
   'services/traffic-taps.ts :: stores': TELEM,
   'services/trackers/crons.ts :: recurAgain': INFLIGHT,
   'services/trackers/crons.ts :: recurInFlight': INFLIGHT,
+  'services/transition-after-move.ts :: lanes': GATE,
   'services/unit-of-work.ts :: lanes': GATE,
   'services/widget-live.ts :: groups': LIVE,
   'services/workflow-transitions.ts :: transitionsInFlight': INFLIGHT

@@ -34,6 +34,7 @@ import { compileAccessGates, visibleIds } from '../services/record-access.js'
 import { runRecordTransition, serverMoveLog } from '../services/record-transition.js'
 import { announceStateMoved } from '../services/state-moved.js'
 import { currentTenantKey } from '../services/tenant-rooms.js'
+import { fireAfterMove } from '../services/transition-after-move.js'
 import { noteViewAsHistory } from '../services/view-as-attribution.js'
 import type { User } from '../types.js'
 import { pubsub, topics } from './pubsub.js'
@@ -972,6 +973,18 @@ export const domainMutationFields: GraphQLFieldConfigMap<unknown, GQLContext> = 
           /* non-fatal */
         }
       }
+      // Extensions' after-move hooks: a person started it (in the skip-resolved step).
+      if (finalState?.key) {
+        fireAfterMove({
+          collection,
+          item: String(item),
+          fromState: null,
+          toState: String(finalState.key),
+          transitionId: null,
+          automatic: false,
+          user: { id: user.id, role: user.role ?? null }
+        })
+      }
 
       const instance = await db<WorkflowInstance>('nivaro_workflow_instances')
         .where({ id: instanceId })
@@ -1115,6 +1128,18 @@ export const domainMutationFields: GraphQLFieldConfigMap<unknown, GQLContext> = 
         } catch {
           /* non-fatal */
         }
+      }
+      // Extensions' after-move hooks: a person started it (in the skip-resolved step).
+      if (finalState?.key) {
+        fireAfterMove({
+          collection,
+          item: String(item),
+          fromState: null,
+          toState: String(finalState.key),
+          transitionId: null,
+          automatic: false,
+          user: { id: user.id, role: user.role ?? null }
+        })
       }
 
       const instance = await db<WorkflowInstance>('nivaro_workflow_instances')

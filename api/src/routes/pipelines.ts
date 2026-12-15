@@ -1527,6 +1527,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         })
         started++
         startedIds.push(String(row.id))
+        // Extensions' after-move hooks: an administrator's bulk start.
+        fireAfterMove({
+          collection,
+          item: String(row.id),
+          fromState: null,
+          toState: { id: String(initial.id) },
+          transitionId: null,
+          automatic: false,
+          user: req.user ? { id: req.user.id, role: req.user.role ?? null } : undefined
+        })
       } catch {
         /* per-record failures don't stop the sweep */
       }
@@ -3708,6 +3718,18 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       } catch {
         // Collection may not have the field — non-fatal
       }
+    }
+    // Extensions' after-move hooks: a person started it (in the skip-resolved step).
+    if (finalState?.key) {
+      fireAfterMove({
+        collection,
+        item: String(item),
+        fromState: null,
+        toState: String(finalState.key),
+        transitionId: null,
+        automatic: false,
+        user: req.user ? { id: req.user.id, role: req.user.role ?? null } : undefined
+      })
     }
 
     const instance = await db<WorkflowInstance>('nivaro_workflow_instances')

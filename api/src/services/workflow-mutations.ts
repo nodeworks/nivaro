@@ -9,6 +9,7 @@ import { writeStartHistory } from './instance-start.js'
 import { originFields } from './note-authorship.js'
 import { runRecordTransition, serverMoveLog } from './record-transition.js'
 import { announceStateMoved } from './state-moved.js'
+import { fireAfterMove } from './transition-after-move.js'
 import { noteViewAsHistory } from './view-as-attribution.js'
 import {
   coerceBool,
@@ -162,6 +163,22 @@ export async function startWorkflowInstance(opts: {
     } catch {
       // Collection may not have the field — non-fatal
     }
+  }
+  // Extensions' after-move hooks: the start (skip-resolved step). A person's start unless no
+  // actor drove it.
+  if (finalState?.key) {
+    const actorId = opts.actor?.id ?? opts.actor?.user?.id ?? null
+    fireAfterMove({
+      collection,
+      item: String(item),
+      fromState: null,
+      toState: String(finalState.key),
+      transitionId: null,
+      automatic: !actorId,
+      user: actorId
+        ? { id: actorId, role: opts.actor?.role ?? opts.actor?.user?.role ?? null }
+        : undefined
+    })
   }
 
   const instance = (await db<WorkflowInstance>('nivaro_workflow_instances')

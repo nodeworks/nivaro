@@ -19,10 +19,7 @@ vi.mock('../../../hooks/registry.js', () => ({
     }
   }
 }))
-// Effects run at once (no unit of work in a test).
-vi.mock('../../../services/unit-of-work.js', () => ({
-  deferEffect: (_l: string, run: () => Promise<unknown>) => Promise.resolve(run()).then(() => {})
-}))
+// The real unit of work: outside a unit an effect runs at once; inside one it waits for commit.
 vi.mock('../../../services/instance-start.js', () => ({ writeStartHistory: vi.fn(async () => {}) }))
 vi.mock('../../../services/error-tracking.js', () => ({ trackError: vi.fn(async () => {}) }))
 vi.mock('../../../services/workflow-transitions.js', () => ({
@@ -53,15 +50,19 @@ vi.mock('../../../db/index.js', () => ({
   }
 }))
 
+import { inBackgroundPool } from '../../../db/pool-context.js'
 import { registerPipelineAutostartHooks } from '../../../hooks/pipeline-autostart.js'
 import type { StartStateRun } from '../../../services/start-state.js'
 import {
+  AFTER_MOVE_SLOTS,
   type AfterMoveEvent,
+  afterMoveLaneDepth,
   clearAfterMoveHandlers,
   fireAfterMove,
   registerAfterMove
 } from '../../../services/transition-after-move.js'
 import { clearTransitionChecks } from '../../../services/transition-checks.js'
+import { runUnit } from '../../../services/unit-of-work.js'
 
 const MOVE = {
   collection: 'workflows',
@@ -187,5 +188,82 @@ describe('transition after-move handlers', () => {
         automatic: false
       })
     )
+  })
+
+  it('runs handlers on the background pool', async () => {
+    const pools: boolean[] = []
+    registerAfterMove('ext', async () => {
+      pools.push(inBackgroundPool())
+    })
+    expect(inBackgroundPool()).toBe(false)
+    fireAfterMove(MOVE)
+    await vi.waitFor(() => expect(pools).toEqual([true]))
+  })
+
+  it('50 fires outside a unit never run more than AFTER_MOVE_SLOTS at once, and all run', async () => {
+    let live = 0
+    let peak = 0
+    let done = 0
+    const gates: Array<() => void> = []
+    registerAfterMove('slow', async () => {
+      live++
+      peak = Math.max(peak, live)
+      await new Promise<void>((r) => gates.push(r))
+      live--
+      done++
+    })
+    for (let i = 0; i < 50; i++) fireAfterMove({ ...MOVE, item: String(i) })
+    // Let everything that may start, start.
+    await vi.waitFor(() => expect(live).toBe(AFTER_MOVE_SLOTS))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(live).toBe(AFTER_MOVE_SLOTS)
+    expect(afterMoveLaneDepth().waiting).toBe(50 - AFTER_MOVE_SLOTS)
+    // Release them as they arrive.
+    await vi.waitFor(
+      () => {
+        while (gates.length) (gates.shift() as () => void)()
+        expect(done).toBe(50)
+      },
+      { timeout: 3000, interval: 5 }
+    )
+    expect(peak).toBe(AFTER_MOVE_SLOTS)
+    await vi.waitFor(() => expect(afterMoveLaneDepth()).toEqual({ running: 0, waiting: 0 }))
+  })
+
+  it('inside a unit of work: runs only once the unit commits, and never when it is discarded', async () => {
+    const seen = vi.fn(async (_e: AfterMoveEvent) => {})
+    registerAfterMove('ext', seen)
+    await runUnit('test-commit', async () => {
+      fireAfterMove(MOVE)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen).not.toHaveBeenCalled()
+    })
+    await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
+
+    seen.mockClear()
+    await runUnit('test-discard', async (unit) => {
+      fireAfterMove(MOVE)
+      unit.discard()
+    })
+    await expect(
+      runUnit('test-throw', async () => {
+        fireAfterMove(MOVE)
+        throw new Error('rolled back')
+      })
+    ).rejects.toThrow('rolled back')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(seen).not.toHaveBeenCalled()
+  })
+
+  it('a state that has no key logs a warning and runs no handler', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const seen = vi.fn(async () => {})
+    registerAfterMove('ext', seen)
+    // The id lookup finds no row: the db mock answers the autostart state for its own id,
+    // so ask with an empty id (no lookup at all → null).
+    fireAfterMove({ ...MOVE, toState: { id: '' } })
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1))
+    expect(String(warn.mock.calls[0][0])).toContain('no state key for workflows 42')
+    expect(seen).not.toHaveBeenCalled()
   })
 })
