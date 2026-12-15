@@ -149,6 +149,7 @@ describe('runItemActionOver (#620 push)', () => {
   })
 
   it('runs per record with the form button gates and reports every outcome', async () => {
+    const seen: unknown[] = []
     const execute = vi.fn(async ({ itemId }: { itemId: string }) => {
       if (itemId === '4') throw new Error('Partner said no')
       return { message: `sent ${itemId}` }
@@ -156,7 +157,9 @@ describe('runItemActionOver (#620 push)', () => {
     state.actions.set('push-a', {
       id: 'push-a',
       label: 'Push to A',
-      applicable: async ({ itemId }: { itemId: string }) => {
+      applicable: async (ctx: { itemId: string }) => {
+        seen.push(ctx)
+        const { itemId } = ctx
         if (itemId === '5') throw new Error('broken check')
         return itemId !== '3'
       },
@@ -178,6 +181,7 @@ describe('runItemActionOver (#620 push)', () => {
       ['5', 'change'] // a broken applicable() counts as applicable, as on the form
     ])
     expect(r.outcomes[0].reason).toBe('sent 1')
+    expect(seen[0]).toEqual({ collection: 'orders', itemId: '1', userId: 'U1', isAdmin: false })
     expect(r.outcomes[3].reason).toBe('Partner said no')
     expect(execute).toHaveBeenCalledTimes(3)
     expect(execute.mock.calls[0][0]).toMatchObject({ payload: { message: 'note' }, userId: 'U1' })

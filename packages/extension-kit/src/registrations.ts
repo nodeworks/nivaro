@@ -108,8 +108,16 @@ export interface ItemActionDef {
    *  than special permissions (which ignores this) still offers it to administrators only. */
   permission?: string
   /** Per-record applicability; the client hides inapplicable buttons. Errors
-   *  count as applicable — a broken check must not hide a working action. */
-  applicable?(ctx: { collection: string; itemId: string | number }): Promise<boolean>
+   *  count as applicable — a broken check must not hide a working action.
+   *  `userId` / `isAdmin` name the caller (the button list, the execute, choices and bulk
+   *  routes all pass them), so an action may be shown to some people only; an API older than
+   *  them passes neither — treat `userId === undefined` as "caller unknown". */
+  applicable?(ctx: {
+    collection: string
+    itemId: string | number
+    userId?: string
+    isAdmin?: boolean
+  }): Promise<boolean>
   /**
    * Optional pre-flight (#616): what would stop this action (or make the
    * partner reject it) BEFORE anyone presses the button — the same

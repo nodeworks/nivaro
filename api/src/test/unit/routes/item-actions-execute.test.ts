@@ -155,7 +155,13 @@ describe('item action execute gates', () => {
     applicable.mockResolvedValue(false)
     const res = await run({ collection: 'workflows', itemId: 42 })
     expect(res.statusCode).toBe(409)
-    expect(applicable).toHaveBeenCalledWith({ collection: 'workflows', itemId: '42' })
+    // The caller rides along, so an action can be offered to some people only.
+    expect(applicable).toHaveBeenCalledWith({
+      collection: 'workflows',
+      itemId: '42',
+      userId: 'U1',
+      isAdmin: false
+    })
     expect(execute).not.toHaveBeenCalled()
   })
 

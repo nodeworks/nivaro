@@ -48,13 +48,14 @@ export const fundingAuthorizationsGuide: DocSection = {
         'Open Funding Authorizations, choose New, and fill in the name, project, requester, owner and amount. If you split the amount per funding year, the years must add up to the amount. Planned vendors are informational: they never block a PO.',
         'Enter the **plan forecast**: the dollars not yet assigned to any PO, by month. POs carry their own forecast; the FA plan only holds what is left over, so no dollar is counted twice in a project forecast.',
         'Submit it. It walks the approval levels set up in the owner matrix. A rejected FA goes back to draft; a request can be canceled while it is not approved.',
+        'Sending an FA back to draft or canceling it moves its open POs to their project’s automatic FA. Approving it again later does not bring them back: re-link them with the PO’s FA field.',
         'An automatic FA can be turned into a request with **Request funding**: the move flips it to a request FA, its base amount freezes at the PO total at that moment, and the requester adds an increase on top before submitting it like any other.'
       ]
     },
     { type: 'h2', id: 'funding-authorizations-pos', text: 'POs under an FA' },
     {
       type: 'p',
-      text: 'Pick the FA on the PO form (the picker lists only FAs of the PO’s project) or use the **Move to Funding Authorization** action on the PO list to move several POs at once. Money rules once the FA is approved:'
+      text: 'Pick the FA on the PO form (the picker lists only FAs of the PO’s project); to move a PO to another FA, change that field. Money rules once the FA is approved:'
     },
     {
       type: 'ul',
@@ -79,7 +80,7 @@ export const fundingAuthorizationsGuide: DocSection = {
       type: 'ul',
       items: [
         'The reconcile screen shows the current FA plan beside a proposal. You can change the proposal, but the dollars you post in total must equal the default proposal: you may redistribute between months, not add or remove money.',
-        'Closed months (months already past in Eastern time) cannot be changed. Dollars the plan still holds in a closed month can be moved to the next open month with **Roll forward** on the FA.',
+        'Closed months (months already past in Eastern time) cannot be changed. Dollars the plan still holds in a closed month can be moved to the next open month with **Roll forward** on the FA (its requester, owner, creator and administrators).',
         'Editing the PO forecast after you reconcile makes the PO unreconciled again. A lower forecast gives the difference back to the FA plan.',
         'Planners can reconcile many POs at once with the **Reconcile with Funding Authorization** list action, which applies the default proposal to each.'
       ]
