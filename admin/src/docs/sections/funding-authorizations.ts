@@ -4,6 +4,7 @@ import type { DocSection } from '../types.js'
 export const fundingAuthorizationsGuide: DocSection = {
   id: 'funding-authorizations',
   label: 'Funding Authorizations',
+  audience: 'admin',
   content: [
     { type: 'h1', id: 'funding-authorizations', text: 'Funding Authorizations' },
     {
@@ -47,7 +48,7 @@ export const fundingAuthorizationsGuide: DocSection = {
         'Open Funding Authorizations, choose New, and fill in the name, project, requester, owner and amount. If you split the amount per funding year, the years must add up to the amount. Planned vendors are informational: they never block a PO.',
         'Enter the **plan forecast**: the dollars not yet assigned to any PO, by month. POs carry their own forecast; the FA plan only holds what is left over, so no dollar is counted twice in a project forecast.',
         'Submit it. It walks the approval levels set up in the owner matrix. A rejected FA goes back to draft; a request can be canceled while it is not approved.',
-        'An automatic FA can be turned into a request with **Request funding**: the base amount becomes its current PO total plus the amount you add, then it is submitted like any other.'
+        'An automatic FA can be turned into a request with **Request funding**: the move flips it to a request FA, its base amount freezes at the PO total at that moment, and the requester adds an increase on top before submitting it like any other.'
       ]
     },
     { type: 'h2', id: 'funding-authorizations-pos', text: 'POs under an FA' },
@@ -105,7 +106,7 @@ export const fundingAuthorizationsGuide: DocSection = {
       type: 'ul',
       items: [
         'Held for an FA = the larger of its unused amount and what its linked POs have reserved, so a PO over the FA is still covered.',
-        'Money held in an FA that is not yet approved (a request waiting on project approval) is neither reserved nor committed.',
+        'A linked PO that is waiting on project approval counts as neither reserved nor committed, but its money stays held inside the FA.',
         'Automatic and general FAs hold nothing. Before any FA is approved, every budget figure is identical to what it was before FAs existed.'
       ]
     },
