@@ -16,6 +16,11 @@ describe('extension bulk action: the body collection must be one the action decl
   it('allows a declared collection, and any collection when none is declared', () => {
     expect(actionCollectionRefusal({ id: 'x', collections: ['workflows'] }, 'workflows')).toBeNull()
     expect(actionCollectionRefusal({ id: 'x' }, 'tasks')).toBeNull()
-    expect(actionCollectionRefusal({ id: 'x', collections: [] }, 'tasks')).toBeNull()
+  })
+
+  it('an empty list runs nowhere (the registry lists it for no collection)', () => {
+    expect(actionCollectionRefusal({ id: 'x', collections: [] }, 'tasks')).toBe(
+      'This action does not run on tasks'
+    )
   })
 })

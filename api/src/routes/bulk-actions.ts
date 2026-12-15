@@ -75,14 +75,15 @@ export async function refuseUnwritable(
 /** Most records one extension bulk action is handed (same cap as /bulk-actions/run). */
 const EXECUTE_MAX_IDS = 2000
 
-/** Refusal text when an extension action that declares its collections is asked to run on
- *  another one; null when it may run (no declared list = any collection). */
+/** Refusal text when an extension action is asked to run on a collection it does not declare;
+ *  null when it may run. Same reading as the registry's list(): no `collections` = any
+ *  collection, an empty list = none. */
 export function actionCollectionRefusal(
   action: { id: string; collections?: string[] | null },
   collection: string
 ): string | null {
   const allowed = action.collections
-  if (!Array.isArray(allowed) || allowed.length === 0) return null
+  if (!allowed) return null
   return allowed.includes(collection) ? null : `This action does not run on ${collection}`
 }
 
