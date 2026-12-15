@@ -443,6 +443,30 @@ export interface ExtensionContext {
         fix?: { action: string; label?: string | null } | null
       } | null>
     ): void
+    /** Run after a record's pipeline step changed (re-registering replaces this extension's
+     *  handler). A pipeline move writes its state with a raw update, so item hooks never fire
+     *  for it and `registerCheck` sees manual moves only: register here to keep figures current
+     *  from a record's step. Fired by every engine move (a person's move and each automatic
+     *  hop), the admin "Move to state", an instance migration, a branch join and the pipeline's
+     *  start (`fromState` null) — after the move and its state-field mirror landed. Never
+     *  awaited by the move: it runs once the caller's unit of work commits (at once outside
+     *  one), in the caller's tenant context; a throw only logs a warning. `fromState` /
+     *  `toState` are state KEYS (`fromState` null for a start or a state no longer in the
+     *  template). `automatic` is true for an automatic transition, the binding's autostart and a
+     *  branch join; false for a person's move, an admin move or migration and a start step the
+     *  creator chose. `user` carries `role` only where the mover's request was at hand.
+     *  Optional: an older core has no such member. */
+    onAfterMove?(
+      fn: (e: {
+        collection: string
+        item: string
+        fromState: string | null
+        toState: string
+        transitionId: string | null
+        automatic: boolean
+        user: { id?: string; role?: string | null } | undefined
+      }) => Promise<void>
+    ): void
   }
   /** Partner payload templates (spec 2026-10-22): bodies editable in the admin, versioned,
    *  published before a push ever uses them. */

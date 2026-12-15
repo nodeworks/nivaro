@@ -1224,6 +1224,7 @@ const SHARED: Record<string, string> = {
   'services/traffic-taps/session-guard.ts :: onTwoPlaces': TELEMETRY,
   'services/traffic-taps/telemetry-out.ts :: instance': TELEMETRY,
   'services/traffic-taps/workspaces.ts :: tap': TELEMETRY,
+  'services/transition-after-move.ts :: handlers': REGISTRY,
   'services/transition-checks.ts :: checks': REGISTRY,
   'services/transition-guard.ts :: _redis': CONN,
   'services/trash-access.ts :: perRequest': WEAK,

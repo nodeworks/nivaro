@@ -76,8 +76,9 @@ export function clearTransitionChecks(): void {
 const KEY_TTL_MS = 60_000
 const keyCache = tenantState(() => new Map<string, { key: string; at: number }>())
 
-/** State id → state key, cached 60 s. An id with no row gives null (and is not cached). */
-async function stateKeyOf(id: string | null | undefined): Promise<string | null> {
+/** State id → state key, cached 60 s. An id with no row gives null (and is not cached).
+ *  Also used by the after-move hooks (transition-after-move.ts). */
+export async function stateKeyOf(id: string | null | undefined): Promise<string | null> {
   if (id === null || id === undefined || id === '') return null
   const cache = keyCache()
   const hit = cache.get(id)

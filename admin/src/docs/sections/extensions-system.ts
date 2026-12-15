@@ -457,7 +457,7 @@ export const extContext: DocSection = {
         [
           'transitions',
           'Object',
-          "ctx.transitions.registerCheck(fn) — veto manual workflow/pipeline moves. fn({collection, item, transitionId, fromState, toState, user, isAdmin}) returns {status, error, code, fix?} to refuse or null to allow; state values are keys. Runs at every manual path (record panel, branch, bulk, GraphQL) after the admin-only gate, never for automatic transitions. A throwing check refuses with 503 TRANSITION_CHECK_FAILED. Also run when the search command offer list is built, so keep checks cheap. toState is the transition's nominal target; branch skips are not resolved. Core keeps ONE check per extension (a second registerCheck replaces the first) — an extension with several checks folds them into one function. Also run when a record's moves are listed: a move a check would refuse carries the refusal as `advisory` on GET /pipelines/instance/:collection/:item, and the record page shows it beside the move before it is pressed. A refusal may name `fix: {action, label?}` — a registry bulk action for the collection that clears it; the record page offers it (before the press, and after a refused one, then retries the move) only to a person the registry lets run it. Without `fix`, a known code maps to its action (PRIORITY_REQUIRED → priority, ON_HOLD → remove-hold)."
+          "ctx.transitions.registerCheck(fn) — veto manual workflow/pipeline moves. fn({collection, item, transitionId, fromState, toState, user, isAdmin}) returns {status, error, code, fix?} to refuse or null to allow; state values are keys. Runs at every manual path (record panel, branch, bulk, GraphQL) after the admin-only gate, never for automatic transitions. A throwing check refuses with 503 TRANSITION_CHECK_FAILED. Also run when the search command offer list is built, so keep checks cheap. toState is the transition's nominal target; branch skips are not resolved. Core keeps ONE check per extension (a second registerCheck replaces the first) — an extension with several checks folds them into one function. Also run when a record's moves are listed: a move a check would refuse carries the refusal as `advisory` on GET /pipelines/instance/:collection/:item, and the record page shows it beside the move before it is pressed. A refusal may name `fix: {action, label?}` — a registry bulk action for the collection that clears it; the record page offers it (before the press, and after a refused one, then retries the move) only to a person the registry lets run it. Without `fix`, a known code maps to its action (PRIORITY_REQUIRED → priority, ON_HOLD → remove-hold). ctx.transitions.onAfterMove?(fn) — run after every step change, automatic ones and starts included (see Hooks → After a pipeline move)."
         ],
         ['dashboardWidgets', 'Object', 'Register custom dashboard widget types.'],
         [
@@ -526,6 +526,19 @@ ctx.hooks.after('*', 'delete', async (payload) => {
         ['itemId', 'Primary key of the affected record (update/delete).'],
         ['userId', 'ID of the Nivaro user who initiated the action.']
       ]
+    },
+    { type: 'h3', id: 'ext-hooks-after-move', text: 'After a pipeline move' },
+    {
+      type: 'p',
+      text: "A pipeline move writes the record's step with a raw update, so no item hook fires for it, and `ctx.transitions.registerCheck` only sees manual moves. To react to every step change, register `ctx.transitions.onAfterMove(fn)` (one handler per extension; registering again replaces it). It runs after every engine move (a person's move and each automatic hop), the admin Move to state, an instance migration, a branch join and the pipeline's start (`fromState` null), once the move and its state-field mirror landed. The move never waits for it: it runs when the caller's unit of work commits, in the caller's tenant, and a throw only logs a warning. `fromState` / `toState` are state keys; `automatic` is true for automatic transitions, the binding's autostart and branch joins. Optional member: check it exists before calling on an older core."
+    },
+    {
+      type: 'pre',
+      code: `ctx.transitions.onAfterMove?.(async (e) => {
+  // e = { collection, item, fromState, toState, transitionId, automatic, user }
+  if (e.collection !== 'workflows') return
+  await recalcFigures(e.item)
+});`
     },
     { type: 'h2', id: 'ext-hooks-read', text: 'Read hooks' },
     {

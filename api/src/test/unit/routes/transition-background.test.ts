@@ -181,6 +181,11 @@ vi.mock('../../../services/transition-runs.js', async (orig) => {
 import { itemsRoutes } from '../../../routes/items.js'
 import { pipelinesRoutes, stripTransitionActions } from '../../../routes/pipelines.js'
 import { BACKGROUND_MOVES_MAX } from '../../../services/record-transition.js'
+import {
+  type AfterMoveEvent,
+  clearAfterMoveHandlers,
+  registerAfterMove
+} from '../../../services/transition-after-move.js'
 import { TransitionBlockedError } from '../../../services/workflow-actions.js'
 import { runAutoTransitions } from '../../../services/workflow-transitions.js'
 
@@ -769,5 +774,68 @@ describe('a person’s move that sets off a marked automatic move', () => {
       }
     })
     expect(runs.takes).toHaveLength(0)
+  })
+})
+
+// ctx.transitions.onAfterMove (2026-12-15): the real engine fires extensions' after-move hooks
+// once per move — the person's move as theirs, each runAutoTransitions hop as automatic.
+describe('after-move handlers', () => {
+  afterEach(() => clearAfterMoveHandlers())
+
+  it('a person’s move fires automatic=false; its automatic follow-up fires automatic=true', async () => {
+    const seen: AfterMoveEvent[] = []
+    registerAfterMove('ext', async (e) => {
+      seen.push(e)
+    })
+    const auto = transition({
+      id: 'tx-auto',
+      label: 'Auto-send',
+      auto_trigger: true,
+      required_roles: null,
+      actions: null
+    })
+    installDb({
+      transition: transition({ actions: null }),
+      autoCandidates: () => (writes.history.some((h) => h.transition === 'tx-auto') ? [] : [auto])
+    })
+    const res = await post(pipelinesApp(), {})
+    expect(res.statusCode).toBe(200)
+    await until(() => seen.length === 2, 'both after-move events')
+    expect(seen[0]).toMatchObject({
+      collection: 'orders',
+      item: '42',
+      toState: 'approved',
+      transitionId: 'tx-approve',
+      automatic: false,
+      user: { id: CALLER }
+    })
+    expect(seen[1]).toMatchObject({
+      collection: 'orders',
+      item: '42',
+      toState: 'approved',
+      transitionId: 'tx-auto',
+      automatic: true,
+      user: undefined
+    })
+  })
+
+  it('runAutoTransitions alone fires automatic=true with no person', async () => {
+    const seen: AfterMoveEvent[] = []
+    registerAfterMove('ext', async (e) => {
+      seen.push(e)
+    })
+    const auto = transition({
+      id: 'tx-auto',
+      label: 'Auto-send',
+      auto_trigger: true,
+      required_roles: null,
+      actions: null
+    })
+    installDb({
+      autoCandidates: () => (writes.history.some((h) => h.transition === 'tx-auto') ? [] : [auto])
+    })
+    await runAutoTransitions('orders', '42')
+    await until(() => seen.length === 1, 'the after-move event')
+    expect(seen[0]).toMatchObject({ transitionId: 'tx-auto', automatic: true, user: undefined })
   })
 })

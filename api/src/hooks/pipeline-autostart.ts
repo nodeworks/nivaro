@@ -3,6 +3,7 @@ import { db } from '../db/index.js'
 import { writeStartHistory } from '../services/instance-start.js'
 import { isMachineAccount } from '../services/machine-accounts.js'
 import type { StartStateRun } from '../services/start-state.js'
+import { fireAfterMove } from '../services/transition-after-move.js'
 import { deferEffect } from '../services/unit-of-work.js'
 import type { HookContext } from './registry.js'
 import { hooks } from './registry.js'
@@ -165,6 +166,18 @@ async function startAtChosenState(ctx: HookContext, run: StartStateRun): Promise
       await syncStateField(ctx.collection, item, state).catch(() => {})
     }
 
+    // Extensions' after-move hooks: the creator chose this start step — their move, not the
+    // engine's. Runs once the create's unit of work commits (fireAfterMove defers it).
+    fireAfterMove({
+      collection: ctx.collection,
+      item,
+      fromState: null,
+      toState: state.key,
+      transitionId: null,
+      automatic: false,
+      user: ctx.user ? { id: ctx.user.id, role: ctx.user.role ?? null } : undefined
+    })
+
     if (chosenStartSilenceReason(ctx, state) === null) {
       const userId = ctx.user?.id ?? null
       void deferEffect('pipeline-start-state:announce', async () => {
@@ -261,6 +274,17 @@ export function registerPipelineAutostartHooks() {
           const { syncStateField } = await import('../services/workflow-transitions.js')
           await syncStateField(ctx.collection, item, startState).catch(() => {})
         }
+
+        // Extensions' after-move hooks: the binding started it (automatic).
+        fireAfterMove({
+          collection: ctx.collection,
+          item,
+          fromState: null,
+          toState: startState.key != null ? String(startState.key) : { id: String(startState.id) },
+          transitionId: null,
+          automatic: true,
+          user: ctx.user ? { id: ctx.user.id, role: ctx.user.role ?? null } : undefined
+        })
 
         // A record that starts past the initial state never transitions into
         // it, so nothing told that state's owners it exists: tell them the way
