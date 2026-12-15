@@ -71,6 +71,11 @@ import {
   moveRecordToState,
   validateMoveReason
 } from '../../../services/pipeline-move-state.js'
+import {
+  type AfterMoveEvent,
+  clearAfterMoveHandlers,
+  registerAfterMove
+} from '../../../services/transition-after-move.js'
 
 const base = {
   collection: 'nivaro_addendums',
@@ -158,6 +163,28 @@ describe('moveRecordToState', () => {
     })
     const r = await moveRecordToState({ ...base, toState: 'S-PO' })
     expect(r.ended).toEqual({ id: 'S-DONE', key: 'completed', label: 'Completed' })
+  })
+
+  it('fires the after-move hooks as the administrator’s own move (state keys)', async () => {
+    const seen: AfterMoveEvent[] = []
+    registerAfterMove('ext', async (e) => {
+      seen.push(e)
+    })
+    try {
+      await moveRecordToState({ ...base, toState: 'waiting_on_po' })
+      await vi.waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toEqual({
+        collection: 'nivaro_addendums',
+        item: 'A1',
+        fromState: 'completed',
+        toState: 'waiting_on_po',
+        transitionId: null,
+        automatic: false,
+        user: { id: 'admin-1' }
+      })
+    } finally {
+      clearAfterMoveHandlers()
+    }
   })
 
   it('refuses a state outside the pipeline, the current state, a missing pipeline and no reason', async () => {

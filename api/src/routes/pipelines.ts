@@ -85,6 +85,7 @@ import {
   announceStatesMoved,
   announceTemplateGone
 } from '../services/state-moved.js'
+import { fireAfterMove } from '../services/transition-after-move.js'
 import { type TransitionAdvisory, transitionAdvisories } from '../services/transition-checks.js'
 import {
   canonicalizeOpenWhenStates,
@@ -1526,6 +1527,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         })
         started++
         startedIds.push(String(row.id))
+        // Extensions' after-move hooks: an administrator's bulk start.
+        fireAfterMove({
+          collection,
+          item: String(row.id),
+          fromState: null,
+          toState: { id: String(initial.id) },
+          transitionId: null,
+          automatic: false,
+          user: req.user ? { id: req.user.id, role: req.user.role ?? null } : undefined
+        })
       } catch {
         /* per-record failures don't stop the sweep */
       }
@@ -1750,6 +1761,16 @@ export async function pipelinesRoutes(app: FastifyInstance) {
         noteViewAsHistory({ instance: inst.id, from_state: b.from_state, to_state: target.id })
         await syncStateField(inst.collection, inst.item, target).catch(() => {})
         await syncMaterializedQueueItem(inst.collection, inst.item).catch(() => {})
+        // Extensions' after-move hooks: an administrator's migration, not the engine's.
+        fireAfterMove({
+          collection: inst.collection,
+          item: String(inst.item),
+          fromState: { id: b.from_state },
+          toState: target.key,
+          transitionId: null,
+          automatic: false,
+          user: req.user ? { id: req.user.id, role: req.user.role ?? null } : undefined
+        })
         moved.push({ collection: inst.collection, item: inst.item })
         migrated++
         if (migrated % 50 === 0) run.progress({ done: migrated, total: instances.length })
@@ -3697,6 +3718,18 @@ export async function pipelinesRoutes(app: FastifyInstance) {
       } catch {
         // Collection may not have the field — non-fatal
       }
+    }
+    // Extensions' after-move hooks: a person started it (in the skip-resolved step).
+    if (finalState?.key) {
+      fireAfterMove({
+        collection,
+        item: String(item),
+        fromState: null,
+        toState: String(finalState.key),
+        transitionId: null,
+        automatic: false,
+        user: req.user ? { id: req.user.id, role: req.user.role ?? null } : undefined
+      })
     }
 
     const instance = await db<WorkflowInstance>('nivaro_workflow_instances')

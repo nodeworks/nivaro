@@ -13,6 +13,7 @@ import { broadcastCollectionUpdate } from '../services/realtime.js'
 import { checkTransitionOwner, TRANSITION_OWNER_REQUIRED } from '../services/record-access.js'
 import { permissionsForLists, roleListMatches } from '../services/role-list-access.js'
 import { announceStateMoved } from '../services/state-moved.js'
+import { fireAfterMove } from '../services/transition-after-move.js'
 import { claimTransition, TransitionDuplicateError } from '../services/transition-guard.js'
 import { noteViewAsHistory } from '../services/view-as-attribution.js'
 import { syncStateField } from '../services/workflow-transitions.js'
@@ -352,6 +353,17 @@ async function checkJoin(childInstanceId: string, userId: string | null) {
     // Sync state_field on the record if the binding configures one
     // (honors state_field_map for legacy INT/enum state columns).
     await syncStateField(parent.collection, String(parent.item), joinState)
+    // Extensions' after-move hooks: the engine joined the branches (the last child's move set it
+    // off; nobody chose this move), so it is automatic, attributed to that child's mover.
+    fireAfterMove({
+      collection: parent.collection,
+      item: String(parent.item),
+      fromState: { id: parent.current_state },
+      toState: joinState.key,
+      transitionId: null,
+      automatic: true,
+      user: userId ? { id: userId } : undefined
+    })
     // S6 (realtime gaps 2026-11-17): the parent moved to its join step — open records, list
     // rows, queues and the new step's owners hear it.
     void announceStateMoved(parent.collection, String(parent.item))

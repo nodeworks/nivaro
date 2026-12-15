@@ -10,6 +10,7 @@ import { can } from '../services/permissions.js'
 import { syncAddendumInQueues } from '../services/queue-materialization.js'
 import { compileAccessGates, visibleIds } from '../services/record-access.js'
 import { announceAddendumChange } from '../services/record-events.js'
+import { fireAfterMove } from '../services/transition-after-move.js'
 import { seesAllRecords } from '../services/user-scopes.js'
 import {
   emitWorkflowStartEvent,
@@ -701,6 +702,16 @@ export async function addendumsRoutes(app: FastifyInstance) {
                 label: 'Addendum created'
               })
             }
+            // Extensions' after-move hooks: the addendum starts in its (skip-resolved) step.
+            fireAfterMove({
+              collection: 'nivaro_addendums',
+              item: String(insertedId),
+              fromState: null,
+              toState: { id: String(startState.id) },
+              transitionId: null,
+              automatic: !req.user,
+              user: req.user ? { id: req.user.id, role: req.user.role ?? null } : undefined
+            })
           }
         }
       } catch (err) {

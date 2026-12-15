@@ -781,7 +781,7 @@ export function createTestContext(opts: TestContextOptions = {}): TestContext {
       hasBodySecret: async () => false,
       scrubResponse: async (_apiName, value) => value
     },
-    transitions: { registerCheck: () => {} },
+    transitions: { registerCheck: () => {}, onAfterMove: () => {} },
     notificationChannels: { register: (d) => registered.notificationChannels.push(d) },
     notificationSources: { register: (p) => registered.notificationSources.push(p) },
     notes: {

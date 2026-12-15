@@ -10,6 +10,19 @@ import {
   usableItemActions
 } from '../services/item-action-access.js'
 
+/** The caller, for an action's per-record `applicable` (an action may be shown to some people
+ *  only, e.g. the record's requester and administrators). */
+function callerOf(req: { user?: { id?: unknown } | null; isAdmin?: boolean }): {
+  userId?: string
+  isAdmin: boolean
+} {
+  const id = req.user?.id
+  return {
+    ...(id == null || id === '' ? {} : { userId: String(id) }),
+    isAdmin: req.isAdmin === true
+  }
+}
+
 export async function itemActionsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
 
@@ -45,7 +58,9 @@ export async function itemActionsRoutes(app: FastifyInstance) {
                 }
               }
               if (!a.applicable) return a
-              const ok = await a.applicable({ collection, itemId: item }).catch(() => true) // broken check must not hide a working action
+              const ok = await a
+                .applicable({ collection, itemId: item, ...callerOf(req) })
+                .catch(() => true) // broken check must not hide a working action
               return ok ? a : null
             })
           )
@@ -92,7 +107,9 @@ export async function itemActionsRoutes(app: FastifyInstance) {
       if (!row) return reply.status(404).send({ error: 'Not found' })
       if (!action.choose) return { data: [] }
       if (action.applicable) {
-        const ok = await action.applicable({ collection, itemId: item }).catch(() => true)
+        const ok = await action
+          .applicable({ collection, itemId: item, ...callerOf(req) })
+          .catch(() => true)
         if (!ok) return { data: [] }
       }
       try {
@@ -260,7 +277,9 @@ export async function itemActionsRoutes(app: FastifyInstance) {
     if (action.applicable) {
       // Same rule as the button list: a broken check must not block a
       // working action — only a clear "no" refuses.
-      const ok = await action.applicable({ collection, itemId: String(itemId) }).catch(() => true)
+      const ok = await action
+        .applicable({ collection, itemId: String(itemId), ...callerOf(req) })
+        .catch(() => true)
       if (!ok)
         return reply
           .status(409)

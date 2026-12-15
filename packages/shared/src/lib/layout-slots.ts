@@ -12,8 +12,10 @@
  *   })
  *
  * Authoring: a layout assignment whose field is `__ext_<key>__` renders the
- * registered slot; an unregistered key renders an honest placeholder naming
- * it, so a missing bundle is visible instead of a silent blank.
+ * registered slot — as a top-level card (group_key null) or inside its group /
+ * tab body at its sort. A key no bundle registered in this app renders nothing
+ * on the record page (one layout serves several apps); the layout editor shows
+ * a placeholder naming it so the placement can still be found.
  */
 
 export interface LayoutSlotProps {

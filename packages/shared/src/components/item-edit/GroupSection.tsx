@@ -15,6 +15,7 @@ import { get, post } from '../../lib/commands'
 import { countLabel, useCountStep } from '../../lib/count-step'
 import { isEmptyValue, isFolded, planFieldGrid, readGroupStructure } from '../../lib/form-structure'
 import { reportSectionUse } from '../../lib/form-usage-beacon'
+import { extSlotKey, getLayoutSlot } from '../../lib/layout-slots'
 import { formatFieldNumber, numberKindOf } from '../../lib/number-format'
 import { useRecordReader } from '../../lib/record-loader'
 import { useStartsOpen } from '../../lib/use-starts-open'
@@ -39,6 +40,7 @@ import {
   DropdownMenuTrigger
 } from '../ui/dropdown-menu'
 import { type InputBinding, WidgetSlot } from '../WidgetSlot'
+import { ExtLayoutSlot } from './ExtLayoutSlot'
 import { FieldRow } from './FieldRow'
 import { FormHelpVideoButton, useFormHelpVideos } from './FormHelpVideoButton'
 import { FoldArea, RowGroupCell, rowMemberField } from './form-structure-ui'
@@ -1168,6 +1170,7 @@ export const GroupSection = memo(function GroupSection({
   layoutId,
   hideEmptySummary,
   widgetAssignments,
+  extAssignments,
   widgetApiBase,
   fieldInlineDisplay,
   swapConfig,
@@ -1212,6 +1215,9 @@ export const GroupSection = memo(function GroupSection({
   layoutId?: number | null
   hideEmptySummary?: boolean
   widgetAssignments?: SlotAssignment[]
+  /** `__ext_<key>__` placements in this group: rendered here at their sort, among the
+   *  fields. They count as content (hide_when_empty never hides a section holding one). */
+  extAssignments?: SlotAssignment[]
   widgetApiBase?: string
   fieldInlineDisplay?: Record<string, { entries: InlineDisplayEntry[]; separator: string | null }>
   swapConfig?: {
@@ -1318,6 +1324,9 @@ export const GroupSection = memo(function GroupSection({
   if (visibilityMode === 'new_only' && !isNew) return null
   if (visibilityMode === 'existing_only' && isNew) return null
   const groupWidgets = widgetAssignments ?? []
+  const groupExts = extAssignments ?? []
+  // A slot no extension registered in this app draws nothing outside design: not content.
+  const liveExts = groupExts.filter((a) => getLayoutSlot(extSlotKey(a.field)) != null)
   // A widget that hasn't reported yet is LOADING, not empty — hiding the
   // section until rows arrive made it pop in and shove the layout. While any
   // widget is unreported the section stays visible (its body renders the
@@ -1333,7 +1342,10 @@ export const GroupSection = memo(function GroupSection({
       (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)
     )
     hiddenWhenEmpty =
-      allEmpty && !widgetsPending && groupWidgets.every((ws) => !widgetContent[ws.field])
+      allEmpty &&
+      liveExts.length === 0 &&
+      !widgetsPending &&
+      groupWidgets.every((ws) => !widgetContent[ws.field])
   }
   // Without widgets the section can unmount outright. With widgets it must
   // stay mounted (CSS-hidden) so they can fetch and report content — an
@@ -1377,6 +1389,7 @@ export const GroupSection = memo(function GroupSection({
   const blocksOnly =
     !design &&
     groupWidgets.length === 0 &&
+    liveExts.length === 0 &&
     visibleFields_.length > 0 &&
     visibleFields_.every((f) => isHostBlockField(f.field))
 
@@ -1514,6 +1527,7 @@ export const GroupSection = memo(function GroupSection({
               | { _t: 'owners'; slot: SlotAssignment }
               | { _t: 'pdf'; slot: SlotAssignment }
               | { _t: 'widget'; slot: SlotAssignment }
+              | { _t: 'ext'; slot: SlotAssignment }
             )
             // #2697 rows and #2698 the fold (lib/form-structure.ts). The
             // metadata (record info) view lists its values as they are.
@@ -1554,7 +1568,30 @@ export const GroupSection = memo(function GroupSection({
             for (const ws of widgetAssignments ?? []) {
               items.push({ _k: ws.field, sort: ws.sort, _t: 'widget' as const, slot: ws })
             }
+            for (const es of groupExts) {
+              items.push({ _k: es.field, sort: es.sort, _t: 'ext' as const, slot: es })
+            }
             items.sort((a, b) => a.sort - b.sort)
+            const renderExt = (slot: SlotAssignment): ReactNode => {
+              const key = extSlotKey(slot.field)
+              if (!key) return null
+              return shell(
+                slotAt(slot.field),
+                <div
+                  key={slot.field}
+                  className='min-w-0'
+                  style={{ gridColumn: `span ${slot.col_span ?? 12}` }}
+                >
+                  <ExtLayoutSlot
+                    slotKey={key}
+                    collection={collection}
+                    itemId={isNew || itemId === 'new' ? null : itemId}
+                    draft={draft}
+                    frameless
+                  />
+                </div>
+              )
+            }
 
             if (design && items.length === 0 && plan.folded.length === 0) return <DesignDropZone />
 
@@ -1585,6 +1622,7 @@ export const GroupSection = memo(function GroupSection({
                   }
                   if (item._t === 'pdf') return null
                   if (item._t === 'widget') return null
+                  if (item._t === 'ext') return renderExt(item.slot)
                   if (item._t === 'row') return null
                   const f = item.f
                   const m2oRel = relations.find(
@@ -1696,6 +1734,7 @@ export const GroupSection = memo(function GroupSection({
                       </div>
                     )
                   }
+                  if (item._t === 'ext') return renderExt(item.slot)
                   if (item._t === 'widget') {
                     if (!item.slot.widget_id) return null
                     const span = item.slot.col_span ?? 12

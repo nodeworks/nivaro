@@ -443,6 +443,36 @@ export interface ExtensionContext {
         fix?: { action: string; label?: string | null } | null
       } | null>
     ): void
+    /** Run after a record's pipeline step changed (re-registering replaces this extension's
+     *  handler). A pipeline move writes its state with a raw update, so item hooks never fire
+     *  for it and `registerCheck` sees manual moves only: register here to keep figures current
+     *  from a record's step. Fired by every engine move (a person's move and each automatic
+     *  hop), the admin "Move to state", an instance migration, a branch join and every start of
+     *  a record's pipeline (`fromState` null: autostart, a chosen start step, the REST /
+     *  GraphQL start, start-missing, an addendum's start) — after the move and its state-field
+     *  mirror landed. A branch CHILD instance's moves do not fire; the join does. Never awaited
+     *  by the move: it runs once the caller's unit of work commits (at once outside one), on
+     *  the background pool, in the caller's tenant, at most a couple of moves at a time per
+     *  tenant (a bulk migration queues); a throw only logs a warning. Handlers may run while the
+     *  move's post-phase actions and later automatic hops are still landing, and may run again
+     *  for the same record before an earlier run finished: re-read the current state, never
+     *  trust the event as current, and be idempotent. `fromState` / `toState` are state KEYS
+     *  (`fromState` null for a start or a state no longer in the template). `automatic` is true
+     *  for an automatic transition, the binding's autostart, a branch join and a start no person
+     *  drove; false for a person's move or start, an admin move or migration. `user` carries
+     *  `role` only where the mover's request was at hand. Optional: an older core has no such
+     *  member. */
+    onAfterMove?(
+      fn: (e: {
+        collection: string
+        item: string
+        fromState: string | null
+        toState: string
+        transitionId: string | null
+        automatic: boolean
+        user: { id?: string; role?: string | null } | undefined
+      }) => Promise<void>
+    ): void
   }
   /** Partner payload templates (spec 2026-10-22): bodies editable in the admin, versioned,
    *  published before a push ever uses them. */

@@ -1224,6 +1224,7 @@ const SHARED: Record<string, string> = {
   'services/traffic-taps/session-guard.ts :: onTwoPlaces': TELEMETRY,
   'services/traffic-taps/telemetry-out.ts :: instance': TELEMETRY,
   'services/traffic-taps/workspaces.ts :: tap': TELEMETRY,
+  'services/transition-after-move.ts :: handlers': REGISTRY,
   'services/transition-checks.ts :: checks': REGISTRY,
   'services/transition-guard.ts :: _redis': CONN,
   'services/trash-access.ts :: perRequest': WEAK,
@@ -1464,6 +1465,7 @@ const LEFT_ON_LEAVE: Record<string, string> = {
   'services/traffic-taps.ts :: stores': TELEM,
   'services/trackers/crons.ts :: recurAgain': INFLIGHT,
   'services/trackers/crons.ts :: recurInFlight': INFLIGHT,
+  'services/transition-after-move.ts :: lanes': GATE,
   'services/unit-of-work.ts :: lanes': GATE,
   'services/widget-live.ts :: groups': LIVE,
   'services/workflow-transitions.ts :: transitionsInFlight': INFLIGHT

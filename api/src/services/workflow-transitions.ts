@@ -41,6 +41,7 @@ import { syncMaterializedQueueItem } from './queue-materialization.js'
 import { getLabels } from './queues.js'
 import { announceAddendumChange, announceRecordAspect } from './record-events.js'
 import { isSendBackMove } from './send-back-skips.js'
+import { fireAfterMove } from './transition-after-move.js'
 import { MACHINE_TRANSITION_COMMENT } from './transition-comment.js'
 import {
   runsInBackground,
@@ -1799,6 +1800,17 @@ async function applyTransitionInner(opts: ApplyTransitionOpts): Promise<ApplyTra
   // The mirrored legacy state column rides the SAME notice (its name), so list columns re-read.
   announceRecordAspect(instance.collection, instance.item, '$state', mirroredField)
   if (instance.collection === 'nivaro_addendums') void announceAddendumChange(String(instance.item))
+  // Extensions' after-move hooks (ctx.transitions.onAfterMove): the move and its mirror landed.
+  // Never awaited; an automatic hop (runAutoTransitions) says so.
+  fireAfterMove({
+    collection: instance.collection,
+    item: String(instance.item),
+    fromState: { id: previousState },
+    toState: newStateObj?.key ?? { id: newState },
+    transitionId: transition.id != null ? String(transition.id) : null,
+    automatic: opts.source === 'auto',
+    user: opts.userId ? { id: opts.userId } : undefined
+  })
   // #647: a state move wakes notifications snoozed until the record changes
   // (an addendum instance wakes its own row; subject resolution is the reader's).
   void import('./notification-snooze.js')

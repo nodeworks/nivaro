@@ -18,6 +18,7 @@ import { db } from '../db/index.js'
 import { adminMoveComment } from './admin-move-note.js'
 import { chainFields } from './chain-columns.js'
 import { originFields } from './note-authorship.js'
+import { fireAfterMove } from './transition-after-move.js'
 import { noteViewAsHistory } from './view-as-attribution.js'
 
 export class MoveStateError extends Error {
@@ -129,6 +130,17 @@ export async function moveRecordToState(input: MoveStateInput): Promise<MoveStat
   await syncMaterializedQueueItem(input.collection, String(input.item)).catch(() => {})
   const { announceAddendumChange, announceRecordAspect } = await import('./record-events.js')
   announceRecordAspect(input.collection, String(input.item), '$state', mirroredField)
+  // Extensions' after-move hooks: an administrator's own move (no transition). The automatic
+  // moves re-run below fire their own, marked automatic.
+  fireAfterMove({
+    collection: input.collection,
+    item: String(input.item),
+    fromState: from?.key ?? { id: fromStateId },
+    toState: target.key,
+    transitionId: null,
+    automatic: false,
+    user: { id: input.userId }
+  })
   if (input.collection === 'nivaro_addendums') {
     if (terminal) {
       // The decision a transition to this state would make (prod 2026-12-03, CM27-80965):

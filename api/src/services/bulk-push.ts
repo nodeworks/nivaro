@@ -156,7 +156,14 @@ export async function runItemActionOver(opts: {
         }
       }
       if (action.applicable) {
-        const ok = await action.applicable({ collection, itemId: item }).catch(() => true) // a broken check must not hide a working action
+        const ok = await action
+          .applicable({
+            collection,
+            itemId: item,
+            userId: req.user?.id == null ? undefined : String(req.user.id),
+            isAdmin: req.isAdmin === true
+          })
+          .catch(() => true) // a broken check must not hide a working action
         if (!ok) {
           rec.skip(item, 'not applicable to this record')
           continue

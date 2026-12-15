@@ -63,6 +63,7 @@ import {
   renderPayloadTemplate
 } from '../services/payload-templates/index.js'
 import { registerReadinessCheck, retireReadinessCheck } from '../services/readiness.js'
+import { registerAfterMove } from '../services/transition-after-move.js'
 import { registerTransitionCheck } from '../services/transition-checks.js'
 import { resolveExtensionBuild } from './build-identity.js'
 import { type BulkActionDef, bulkActionRegistry } from './bulk-actions.js'
@@ -1123,6 +1124,10 @@ export function registrationMembers(
       registerCheck: (fn) => {
         note('transition-checks')
         registerTransitionCheck(extId, fn)
+      },
+      onAfterMove: (fn) => {
+        note('transition-after-move')
+        registerAfterMove(extId, fn)
       }
     },
     notificationChannels: {
