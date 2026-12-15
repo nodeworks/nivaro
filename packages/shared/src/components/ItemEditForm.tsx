@@ -125,7 +125,7 @@ import {
   placeFirstTab,
   quietHiddenSectionsOf
 } from '../lib/layout-resolve'
-import { extSlotKey } from '../lib/layout-slots'
+import { extSlotKey, getLayoutSlot } from '../lib/layout-slots'
 import { useLeaveLinkGuard } from '../lib/leave-guard'
 import { LineLockContext } from '../lib/line-locks'
 import {
@@ -8980,6 +8980,17 @@ function ItemEditFormView({
   const widgetSlots = assignments.filter(
     (a) => a.field.startsWith('__widget_') && a.field.endsWith('__') && a.widget_id != null
   )
+  // Extension slots placed IN a group or tab (`__ext_<key>__` with a group_key naming a group
+  // of this layout) render inside it at their sort; the rest stay top-level cards.
+  const groupKeySet = new Set(groups.map((g) => g.key))
+  const extSlotsInGroups = assignments.filter(
+    (a) =>
+      extSlotKey(a.field) != null &&
+      a.group_key != null &&
+      groupKeySet.has(a.group_key) &&
+      !(a.is_visible === 0 || a.is_visible === false)
+  )
+  const extsIn = (groupKey: string) => extSlotsInGroups.filter((a) => a.group_key === groupKey)
   // The Owners PANEL — a header tile (group __header__) is its twin, drawn by headerFields.
   const ownersSlot = assignments.find(
     (a) => a.field === '__owners__' && a.group_key !== '__header__'
@@ -9720,8 +9731,10 @@ function ItemEditFormView({
     // or in the page header (__header__ group_key). Skip all of them here.
     // Extension layout slots (#425): __ext_<key>__ assignments render as
     // standalone sections via the window-registered slot plugins.
+    // An extension slot placed in a group renders inside it (renderSectionItem / tab bodies).
+    const keys = new Set(groups.map((g) => g.key))
     for (const a of assignments) {
-      if (extSlotKey(a.field) && isVisible(a)) {
+      if (extSlotKey(a.field) && isVisible(a) && !(a.group_key != null && keys.has(a.group_key))) {
         entries.push({ item: a.field, sort: a.sort, tie: 8 })
       }
     }
@@ -9746,7 +9759,8 @@ function ItemEditFormView({
     colMeta?.addendums_enabled,
     ungroupedFields,
     ownersGroupKey,
-    assignments
+    assignments,
+    groups
   ])
   // Record-form section width (migration 526): half sections pair up while the
   // section stack is wide enough (section-rows.ts). Measured, so the canvas's
@@ -13290,14 +13304,29 @@ function ItemEditFormView({
               )
             }
             const plan = structurePlan(activeChild, activeFields)
+            // Extension slots placed in this tab sit among its fields at their sort.
+            const extsHereTab = activeChild ? extsIn(activeChild.key) : []
+            type Cell =
+              | { sort: number; u: (typeof plan.units)[number] }
+              | { sort: number; ext: SlotAssignment }
+            const cells: Cell[] = [
+              ...plan.units.map((u) => ({
+                sort: (u.kind === 'row' ? u.members[0].sort : u.field.sort) ?? 0,
+                u
+              })),
+              ...extsHereTab.map((ext) => ({ sort: ext.sort ?? 0, ext }))
+            ]
+            if (extsHereTab.length) cells.sort((a, b) => a.sort - b.sort)
             return (
               <>
                 <GridContainer>
                   {(cw) =>
-                    plan.units.map((u) =>
-                      u.kind === 'row'
-                        ? renderRowCell(u.row, u.members, cw, activeChild?.key ?? null)
-                        : renderActiveField(u.field, cw)
+                    cells.map((c) =>
+                      'ext' in c
+                        ? renderExtCell(c.ext)
+                        : c.u.kind === 'row'
+                          ? renderRowCell(c.u.row, c.u.members, cw, activeChild?.key ?? null)
+                          : renderActiveField(c.u.field, cw)
                     )
                   }
                 </GridContainer>
@@ -13312,6 +13341,7 @@ function ItemEditFormView({
           {designOn &&
             activeFields.length === 0 &&
             !pdfInContainer &&
+            extsIn(activeChild.key).length === 0 &&
             !widgetSlots.some((ws) => (ws.group_key ?? null) === activeChild.key) && (
               <DesignDropZone />
             )}
@@ -13501,11 +13531,13 @@ function ItemEditFormView({
     const ownersHere = ownersInGroup && ownersGroupKey === g.key && showPipeline
     const pdfHere = pdfInGroup && pdfGroupKey === g.key && !isNew
     const widgetsHere = widgetSlots.filter((ws) => (ws.group_key ?? null) === g.key)
+    const extsHere = extsIn(g.key)
     if (
       groupFields.length === 0 &&
       !ownersHere &&
       !pdfHere &&
       widgetsHere.length === 0 &&
+      extsHere.length === 0 &&
       !designOn
     )
       return null
@@ -13522,6 +13554,7 @@ function ItemEditFormView({
         pdfAttachField={pdfHere ? pdfAttachField : undefined}
         pdfFilenameTemplate={pdfHere ? pdfFilenameTemplate : undefined}
         widgetAssignments={widgetsHere.length > 0 ? widgetsHere : undefined}
+        extAssignments={extsHere.length > 0 ? extsHere : undefined}
         layoutId={activeLayoutData?.layout?.id ?? null}
         draft={draft}
         onChange={handleFieldChange}
@@ -13759,6 +13792,45 @@ function ItemEditFormView({
     )
   }
 
+  /** Summary mode: an extension panel this app registered, top-level or in its group (the
+   *  read view places it); a key nobody registered here shows nothing. */
+  function renderReadExtSlot(key: string): ReactNode {
+    const extKey = extSlotKey(key)
+    if (!extKey || !getLayoutSlot(extKey)) return null
+    return (
+      <ExtLayoutSlot
+        key={key}
+        slotKey={extKey}
+        collection={collection}
+        itemId={isNew ? null : String(itemId)}
+        draft={draft}
+      />
+    )
+  }
+
+  /** An extension slot placed in a tab / container tab body: one grid cell at its span. */
+  function renderExtCell(slot: SlotAssignment): ReactNode {
+    const extKey = extSlotKey(slot.field)
+    if (!extKey) return null
+    return dwrap(
+      slotTarget(slot.field, slot.group_key ?? null),
+      <div
+        key={slot.field}
+        className='min-w-0'
+        style={{ gridColumn: `span ${slot.col_span ?? 12}` }}
+      >
+        <ExtLayoutSlot
+          slotKey={extKey}
+          collection={collection}
+          itemId={isNew ? null : String(itemId)}
+          draft={draft}
+          frameless
+        />
+      </div>,
+      { asChild: true }
+    )
+  }
+
   // ── Tab mode ───────────────────────────────────────────────────────────────
   function renderTabContent(tabKey: string, inStepsMode = false) {
     const fields = (
@@ -13777,6 +13849,7 @@ function ItemEditFormView({
       | { _t: 'owners'; slot: SlotAssignment }
       | { _t: 'pdf'; slot: SlotAssignment }
       | { _t: 'widget'; slot: SlotAssignment }
+      | { _t: 'ext'; slot: SlotAssignment }
     )
     // "General" mixes fields of several sections: rows and the fold are a tab's own.
     const tabPlan = structurePlan(
@@ -13808,6 +13881,10 @@ function ItemEditFormView({
     for (const ws of widgetsHereTab) {
       tabItems.push({ _k: ws.field, sort: ws.sort, _t: 'widget' as const, slot: ws })
     }
+    if (tabKey !== '__general__')
+      for (const es of extsIn(tabKey)) {
+        tabItems.push({ _k: es.field, sort: es.sort, _t: 'ext' as const, slot: es })
+      }
     tabItems.sort((a, b) => a.sort - b.sort)
     // A tab holding only host blocks (whole panels the host draws, each its own card) skips
     // the pane's card, so a panel never sits in a card inside a card. Design keeps the frame.
@@ -13889,6 +13966,7 @@ function ItemEditFormView({
                 { asChild: true }
               )
             }
+            if (item._t === 'ext') return renderExtCell(item.slot)
             if (item._t === 'widget') {
               if (!item.slot.widget_id) return null
               const span = item.slot.col_span ?? 12
@@ -17851,7 +17929,7 @@ function ItemEditFormView({
                                             key === '__pipeline__' ||
                                             key === '__addendums__'
                                               ? renderSentinel(key)
-                                              : null
+                                              : renderReadExtSlot(key)
                                           }
                                           // The integrity banner is hidden in Summary mode; the
                                           // affected fields carry an amber mark instead.

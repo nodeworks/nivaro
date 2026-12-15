@@ -301,7 +301,9 @@ export const TABLE_FORM_GROUP_KEYS: readonly string[] = [
 ]
 
 /** Slot cards: placed with group_key null, ordered among the top-level groups
- *  (with `__owners__`, `__pdf__` and `__ext_<key>__`, see isCanvasSlot). */
+ *  (with `__owners__`, `__pdf__` and `__ext_<key>__`, see isCanvasSlot). An
+ *  `__ext_<key>__` placement WITH a group_key is a member of that group, ordered
+ *  with its fields (the record page renders it inside the group / tab body). */
 export const CANVAS_SLOT_KEYS = [
   '__pipeline__',
   '__tasks__',
@@ -495,7 +497,8 @@ function renumberAll(d: Draft): void {
  * addendums < referenced-by = extension slots < related records, then row
  * id), never with the Ungrouped zone's fields, and move with group_move
  * { key: '__pipeline__', parent_key: null, index }. Every other
- * group_key-null placement belongs to the Ungrouped zone.
+ * group_key-null placement belongs to the Ungrouped zone. An extension slot
+ * placed in a group (move / place with a group_key) is that group's member.
  */
 export function applyLayoutOps(bundle: LayoutBundle, ops: LayoutOp[]): LayoutBundle {
   const d: Draft = {

@@ -97,3 +97,39 @@ describe('applyLayoutOps — personal_default survives the placement ops', () =>
     expect(overridesOf(none)).toBeNull()
   })
 })
+
+describe('applyLayoutOps — extension slots inside a group', () => {
+  const base = cases.find((c) => c.name.startsWith('error: a section cannot'))
+    ?.before as LayoutBundle
+  const EXT = '__ext_fa-po-reconcile__'
+  const inMain = (b: LayoutBundle) =>
+    b.placements
+      .filter((p) => p.group_key === 'main')
+      .sort((a, b) => a.sort - b.sort)
+      .map((p) => p.field)
+
+  it('keeps an in-group extension slot in its group, ordered with the fields', () => {
+    const fields = inMain(base)
+    const placed = applyLayoutOps(base, [{ op: 'place', field: EXT, group_key: 'main', index: 1 }])
+    expect(inMain(placed)).toEqual([fields[0], EXT, ...fields.slice(1)])
+    // a later field op in the group keeps it where it is
+    const moved = applyLayoutOps(placed, [
+      { op: 'move', from: { field: fields[0], group_key: 'main' }, to_group_key: 'main', index: 2 }
+    ])
+    expect(inMain(moved).indexOf(EXT)).toBe(0)
+    expect(moved.placements.find((p) => p.field === EXT)?.group_key).toBe('main')
+  })
+
+  it('moves a top-level slot card into a group and back out to the canvas', () => {
+    const top = applyLayoutOps(base, [{ op: 'place', field: EXT, group_key: null, index: 0 }])
+    const inGroup = applyLayoutOps(top, [
+      { op: 'move', from: { field: EXT, group_key: null }, to_group_key: 'main', index: 0 }
+    ])
+    expect(inMain(inGroup)[0]).toBe(EXT)
+    const back = applyLayoutOps(inGroup, [
+      { op: 'move', from: { field: EXT, group_key: 'main' }, to_group_key: null, index: 0 }
+    ])
+    expect(back.placements.find((p) => p.field === EXT)?.group_key).toBeNull()
+    expect(inMain(back)).not.toContain(EXT)
+  })
+})
