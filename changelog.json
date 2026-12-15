@@ -1,10 +1,99 @@
 {
-  "generated_at": "2026-12-11T17:12:11.252Z",
+  "generated_at": "2026-12-15T23:44:39.019Z",
   "releases": [
+    {
+      "version": "0.3.277",
+      "tag": "v0.3.277",
+      "date": "2026-12-15T18:44:15-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "layouts",
+              "text": "render extension slots inside their section or tab",
+              "hash": "8e18c3bcf"
+            },
+            {
+              "section": "Added",
+              "scope": "extensions",
+              "text": "ctx.transitions.onAfterMove fires after every engine move",
+              "hash": "9d361117f"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": null,
+              "text": "item-action applicable gets the caller; FA guide fixes",
+              "hash": "e3c7bde67"
+            },
+            {
+              "section": "Fixed",
+              "scope": "layouts",
+              "text": "extension slots in tab-mode General and hide_when_empty",
+              "hash": "16c414b72"
+            },
+            {
+              "section": "Fixed",
+              "scope": "bulk-actions",
+              "text": "an empty collections list runs on no collection",
+              "hash": "bf044471c"
+            },
+            {
+              "section": "Fixed",
+              "scope": "bulk-actions",
+              "text": "an extension action runs only on its declared collections",
+              "hash": "851b3052a"
+            },
+            {
+              "section": "Fixed",
+              "scope": "page-renderer",
+              "text": "row-click drill honours id_field and a per-kind target",
+              "hash": "e27de1431"
+            },
+            {
+              "section": "Fixed",
+              "scope": "extensions",
+              "text": "onAfterMove covers every start and runs on a bounded lane",
+              "hash": "14b59e403"
+            }
+          ]
+        },
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "format funding authorizations section",
+              "hash": "f32ed5462"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "funding authorizations guide fixes",
+              "hash": "2481833a2"
+            },
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "funding authorizations guide and rollout runbook",
+              "hash": "58061d662"
+            }
+          ]
+        }
+      ],
+      "count": 11
+    },
     {
       "version": "0.3.276",
       "tag": "v0.3.276",
-      "date": "2026-12-11T12:11:44-05:00",
+      "date": "2026-12-11T12:12:11-05:00",
       "sections": [
         {
           "label": "Fixed",
