@@ -129,6 +129,7 @@ export * from './sections/partner-chat.js'
 export * from './sections/partner-insights.js'
 export * from './sections/partner-needs.js'
 export * from './sections/partner-workspaces.js'
+export * from './sections/funding-authorizations.js'
 export * from './sections/payload-templates.js'
 export * from './sections/people-export.js'
 export * from './sections/picker-badges.js'
@@ -575,6 +576,7 @@ import { partnerChatGuide } from './sections/partner-chat.js'
 import { partnerInsightsGuide } from './sections/partner-insights.js'
 import { partnerNeedsDocs } from './sections/partner-needs.js'
 import { partnerWorkspacesGuide } from './sections/partner-workspaces.js'
+import { fundingAuthorizationsGuide } from './sections/funding-authorizations.js'
 import { payloadTemplates } from './sections/payload-templates.js'
 import { peopleExportDocs } from './sections/people-export.js'
 import { pickerBadgesDocs } from './sections/picker-badges.js'
@@ -793,6 +795,7 @@ export const navSections: NavGroup[] = [
       userMicrosoftGuide,
       userWorkspacesGuide,
       partnerWorkspacesGuide,
+      fundingAuthorizationsGuide,
       partnerChatGuide,
       partnerInsightsGuide,
       userExternalApisGuide,
