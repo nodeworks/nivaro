@@ -548,9 +548,35 @@ function defaultFilterSelection(
   )
 }
 
+/** A row-click drill: open `collection` / row[id_field ?? 'id']. `by_kind`
+ *  overrides the target per row, keyed by the string value of row[field]. */
+export type RowDrill = {
+  collection?: string
+  id_field?: string
+  layout_id?: number
+  width?: number | string
+  by_kind?: {
+    field: string
+    map: Record<string, { collection: string; id_field?: string }>
+  }
+}
+
+/** Where a clicked row drills to; null when the row has no id to open. */
+export function resolveRowDrill(
+  drill: RowDrill,
+  row: Record<string, unknown>
+): { collection: string; itemId: string } | null {
+  const kind = drill.by_kind ? row[drill.by_kind.field] : undefined
+  const over = drill.by_kind && kind != null ? drill.by_kind.map[String(kind)] : undefined
+  const collection = over?.collection ?? drill.collection ?? ''
+  const id = row[over ? (over.id_field ?? 'id') : (drill.id_field ?? 'id')]
+  if (id == null || id === '') return null
+  return { collection, itemId: String(id) }
+}
+
 type QueryRowClick = {
   picker?: { collection: string; filter?: Record<string, unknown>; title?: string }
-  drill?: { collection?: string; layout_id?: number; width?: number | string }
+  drill?: RowDrill
   matrix?: {
     config: MatrixEditorConfig
     scope_field: string
@@ -1685,13 +1711,15 @@ function QueryWidgetInner({ config: cfg }: { config: QueryWidgetConfig }) {
         if (rc.picker) setPickerRow(row)
         else if (rc.sheet) openSheet(rc.sheet, row)
         else if (rc.matrix && row.id != null) setMatrixScopeId(row.id)
-        else if (rc.drill && row.id != null) {
-          drill?.open({
-            collection: rc.drill.collection ?? '',
-            itemId: String(row.id),
-            layoutId: rc.drill.layout_id,
-            width: rc.drill.width
-          })
+        else if (rc.drill) {
+          const target = resolveRowDrill(rc.drill, row)
+          if (target)
+            drill?.open({
+              collection: target.collection,
+              itemId: target.itemId,
+              layoutId: rc.drill.layout_id,
+              width: rc.drill.width
+            })
         }
       }
     : undefined
