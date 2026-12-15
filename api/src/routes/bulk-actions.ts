@@ -75,6 +75,17 @@ export async function refuseUnwritable(
 /** Most records one extension bulk action is handed (same cap as /bulk-actions/run). */
 const EXECUTE_MAX_IDS = 2000
 
+/** Refusal text when an extension action that declares its collections is asked to run on
+ *  another one; null when it may run (no declared list = any collection). */
+export function actionCollectionRefusal(
+  action: { id: string; collections?: string[] | null },
+  collection: string
+): string | null {
+  const allowed = action.collections
+  if (!Array.isArray(allowed) || allowed.length === 0) return null
+  return allowed.includes(collection) ? null : `This action does not run on ${collection}`
+}
+
 /** The ids (of those given) the caller may NOT update — canUpdateItem per record. */
 export async function notUpdatable(
   req: FastifyRequest,
@@ -137,6 +148,11 @@ export async function bulkActionsRoutes(app: FastifyInstance) {
     if (!collection || !Array.isArray(ids) || ids.length === 0) {
       return reply.status(400).send({ error: 'collection and ids are required' })
     }
+    // The body names the collection the per-record gate below judges; an action that declares
+    // its collections runs only on those (its code reads the ids as ITS records — judging them
+    // as another collection's ids would let a caller borrow that collection's update rights).
+    const wrongCollection = actionCollectionRefusal(action, collection)
+    if (wrongCollection) return reply.status(400).send({ error: wrongCollection })
     if (!(await accessAllowsFor(normalizeAccess(action.access), req)))
       return reply.status(403).send({ error: 'You cannot run this action' })
     if (!req.isAdmin && !(await can(req.user as User, 'update', collection)))
