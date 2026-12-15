@@ -66,7 +66,11 @@ export const fundingAuthorizationsGuide: DocSection = {
         '**Cancelled POs** give their forecast dollars back to the FA plan (closed months roll to the next open month).'
       ]
     },
-    { type: 'h2', id: 'funding-authorizations-reconcile', text: 'Reconcile the forecast before you submit' },
+    {
+      type: 'h2',
+      id: 'funding-authorizations-reconcile',
+      text: 'Reconcile the forecast before you submit'
+    },
     {
       type: 'p',
       text: 'A PO submitted against an approved FA must have its forecast reconciled with the FA first. Reconciling subtracts the PO’s months from the FA plan, and any shortfall comes out of the following months. A PO that is not reconciled is refused at submit with a **Reconcile with Funding Authorization** button.'
@@ -84,7 +88,11 @@ export const fundingAuthorizationsGuide: DocSection = {
       type: 'note',
       text: 'If someone else changed the FA plan while your screen was open, the save answers "stale" and shows the new plan. Reload and review it before posting again.'
     },
-    { type: 'h2', id: 'funding-authorizations-release', text: 'Allocation deadline and releasing money' },
+    {
+      type: 'h2',
+      id: 'funding-authorizations-release',
+      text: 'Allocation deadline and releasing money'
+    },
     {
       type: 'p',
       text: 'An approved FA has an allocation deadline (180 days after approval unless an administrator changed `fa_allocation_days`). The owner and requester get reminders before it (30 and 7 days by default, `fa_reminder_days`). When the deadline passes, the money not used by POs is **released back to the PUB** automatically.'
