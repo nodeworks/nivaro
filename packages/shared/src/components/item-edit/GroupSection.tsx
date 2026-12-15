@@ -15,7 +15,7 @@ import { get, post } from '../../lib/commands'
 import { countLabel, useCountStep } from '../../lib/count-step'
 import { isEmptyValue, isFolded, planFieldGrid, readGroupStructure } from '../../lib/form-structure'
 import { reportSectionUse } from '../../lib/form-usage-beacon'
-import { extSlotKey } from '../../lib/layout-slots'
+import { extSlotKey, getLayoutSlot } from '../../lib/layout-slots'
 import { formatFieldNumber, numberKindOf } from '../../lib/number-format'
 import { useRecordReader } from '../../lib/record-loader'
 import { useStartsOpen } from '../../lib/use-starts-open'
@@ -1325,6 +1325,8 @@ export const GroupSection = memo(function GroupSection({
   if (visibilityMode === 'existing_only' && isNew) return null
   const groupWidgets = widgetAssignments ?? []
   const groupExts = extAssignments ?? []
+  // A slot no extension registered in this app draws nothing outside design: not content.
+  const liveExts = groupExts.filter((a) => getLayoutSlot(extSlotKey(a.field)) != null)
   // A widget that hasn't reported yet is LOADING, not empty — hiding the
   // section until rows arrive made it pop in and shove the layout. While any
   // widget is unreported the section stays visible (its body renders the
@@ -1341,7 +1343,7 @@ export const GroupSection = memo(function GroupSection({
     )
     hiddenWhenEmpty =
       allEmpty &&
-      groupExts.length === 0 &&
+      liveExts.length === 0 &&
       !widgetsPending &&
       groupWidgets.every((ws) => !widgetContent[ws.field])
   }
@@ -1387,7 +1389,7 @@ export const GroupSection = memo(function GroupSection({
   const blocksOnly =
     !design &&
     groupWidgets.length === 0 &&
-    groupExts.length === 0 &&
+    liveExts.length === 0 &&
     visibleFields_.length > 0 &&
     visibleFields_.every((f) => isHostBlockField(f.field))
 

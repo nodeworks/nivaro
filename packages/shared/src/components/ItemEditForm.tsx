@@ -8990,7 +8990,13 @@ function ItemEditFormView({
       groupKeySet.has(a.group_key) &&
       !(a.is_visible === 0 || a.is_visible === false)
   )
-  const extsIn = (groupKey: string) => extSlotsInGroups.filter((a) => a.group_key === groupKey)
+  // Outside design a slot no extension registered in this app draws nothing (ExtLayoutSlot), so
+  // it never counts toward a group's content (hide_when_empty, the empty-group check).
+  const extsIn = (groupKey: string) =>
+    extSlotsInGroups.filter(
+      (a) =>
+        a.group_key === groupKey && (designOn || getLayoutSlot(extSlotKey(a.field)) != null)
+    )
   // The Owners PANEL — a header tile (group __header__) is its twin, drawn by headerFields.
   const ownersSlot = assignments.find(
     (a) => a.field === '__owners__' && a.group_key !== '__header__'
@@ -13881,8 +13887,11 @@ function ItemEditFormView({
     for (const ws of widgetsHereTab) {
       tabItems.push({ _k: ws.field, sort: ws.sort, _t: 'widget' as const, slot: ws })
     }
-    if (tabKey !== '__general__')
-      for (const es of extsIn(tabKey)) {
+    // "General" in tab mode holds the fields of every top-level section: their slots too.
+    const extKeys =
+      tabKey !== '__general__' ? [tabKey] : inStepsMode ? [] : sectionGroups.map((g) => g.key)
+    for (const k of extKeys)
+      for (const es of extsIn(k)) {
         tabItems.push({ _k: es.field, sort: es.sort, _t: 'ext' as const, slot: es })
       }
     tabItems.sort((a, b) => a.sort - b.sort)

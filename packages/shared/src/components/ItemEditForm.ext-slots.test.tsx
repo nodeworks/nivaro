@@ -233,6 +233,30 @@ describe('extension slots placed in a group', () => {
     await mount()
     expect(host.querySelector('[data-ext-slot-missing]')).toBeNull()
     expect(host.textContent).not.toContain('no extension has registered')
+    // hide_when_empty counts registered slots only: a section holding only an unregistered
+    // one is empty here, so it is not drawn as an empty card
+    expect(host.querySelector('[data-section-key="only_ext"]')).toBeNull()
+  })
+
+  it('tab mode: a slot in a top-level section renders in the General tab', async () => {
+    const layout: ActiveLayoutData = {
+      ...LAYOUT,
+      layout: { ...(LAYOUT.layout as ActiveLayoutData['layout'] & object), tab_mode: 'tabs' },
+      groups: [GROUPS[0], { ...(GROUPS[3] as FieldGroup), container_id: null } as FieldGroup],
+      assignments: LAYOUT.assignments.filter(
+        (a) => a.field !== '__ext_nobody__' && a.field !== '__ext_on-top__'
+      )
+    }
+    await mount(layout)
+    await settle(() => !!host.querySelector('[data-tab-pane="__general__"]'))
+    const pane = host.querySelector('[data-tab-pane="__general__"]') as HTMLElement
+    expect(pane).not.toBeNull()
+    const slot = pane.querySelector('[data-ext-slot="in-section"]')
+    expect(slot?.textContent).toBe('section panel')
+    const html = pane.innerHTML
+    const at = (needle: string) => html.indexOf(needle)
+    expect(at('data-ext-slot="in-section"')).toBeGreaterThan(at('data-field="a"'))
+    expect(at('data-ext-slot="in-section"')).toBeLessThan(at('data-field="b"'))
   })
 
   it('a section holding only a registered slot is shown (hide_when_empty)', async () => {
