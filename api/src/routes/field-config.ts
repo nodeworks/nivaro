@@ -565,6 +565,8 @@ export async function formatLayoutFieldRows(
             ...(ov?.options && typeof ov.options === 'object'
               ? (ov.options as Record<string, unknown>)
               : {}),
+            // the placement's width wins, as for real fields
+            ...(a.col_span != null ? { col_span: a.col_span } : {}),
             ...(pathTarget ? { path_target_collection: pathTarget } : {})
           },
           group_key: a.group_key,
@@ -606,6 +608,8 @@ export async function formatLayoutFieldRows(
       if (ov?.options && typeof ov.options === 'object') {
         virtualOpts = { ...(virtualOpts ?? {}), ...(ov.options as Record<string, unknown>) }
       }
+      // the placement's width wins, as for real fields
+      if (a.col_span != null) virtualOpts = { ...(virtualOpts ?? {}), col_span: a.col_span }
       formatted.push({
         field,
         label: (ov?.label as string | null) ?? null,

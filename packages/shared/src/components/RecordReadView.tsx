@@ -1420,7 +1420,38 @@ function RecordReadViewBody({
     staleTime: 30_000,
     retry: false
   })
-  const record = designRecord ?? fetchedRecord
+  // Relation-path placements ('funding_authorization.funding_available') have no column on the
+  // record: one batched read resolves them, as the record form does, and they merge in by path.
+  const pathFields = useMemo(
+    () =>
+      [
+        ...new Set(
+          (layoutData?.assignments ?? [])
+            .map((a) => a.field)
+            .filter((f) => f && !f.startsWith('__') && f.includes('.'))
+        )
+      ].sort(),
+    [layoutData]
+  )
+  const { data: resolvedPaths } = useQuery({
+    queryKey: ['resolve-paths', collection, itemId, pathFields.join(',')],
+    enabled: !design && !!itemId && pathFields.length > 0,
+    queryFn: () =>
+      client
+        .request<{
+          data: Record<string, { value: string; ids: string[]; target_collection: string | null }>
+        }>(get(`/items/${collection}/${itemId}/resolve-paths`, { paths: pathFields.join(',') }))
+        .then((r) => r.data ?? {}),
+    staleTime: 30_000,
+    retry: false
+  })
+  const record = useMemo(() => {
+    const base = designRecord ?? fetchedRecord
+    if (!base || !resolvedPaths || design) return base
+    const merged: Record<string, unknown> = { ...base }
+    for (const [path, pv] of Object.entries(resolvedPaths)) merged[path] = pv.value
+    return merged
+  }, [designRecord, fetchedRecord, resolvedPaths, design])
   // #1869 — Summary refreshes when someone else writes the record, and the
   // values that moved briefly highlight (edit mode shows its own ghosts).
   useLiveRecord(collection, design ? null : itemId, (batch) => {

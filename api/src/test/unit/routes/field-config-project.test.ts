@@ -106,7 +106,12 @@ const WITH_OVERRIDE = {
 const WITHOUT_OVERRIDE = { ...WITH_OVERRIDE, overrides: null }
 const LAYOUTS: Record<number, Array<Record<string, unknown>>> = {
   1: [...PLACEMENTS, WITH_OVERRIDE],
-  2: [...PLACEMENTS, WITHOUT_OVERRIDE]
+  2: [...PLACEMENTS, WITHOUT_OVERRIDE],
+  // a relation-path value and an alias grid, each with a placement width
+  3: [
+    { ...base, field: 'customer.name', group_key: 'main', sort: 0, col_span: 3 },
+    { ...base, field: 'lines', group_key: 'main', sort: 1, col_span: 6 }
+  ]
 }
 
 vi.mock('../../../db/index.js', () => {
@@ -179,6 +184,16 @@ async function projectRows(assignments: unknown) {
 afterEach(() => {
   vi.clearAllMocks()
   caller.admin = true
+})
+
+describe('GET /field-config/:collection placement widths', () => {
+  it('a relation-path value and an alias grid keep their placement width', async () => {
+    const rows = (await getRows(3)).data as Array<Record<string, unknown>>
+    const opt = (f: string) => rows.find((r) => r.field === f)?.options as Record<string, unknown>
+    expect(rows.find((r) => r.field === 'customer.name')?.interface).toBe('relation-path')
+    expect(opt('customer.name').col_span).toBe(3)
+    expect(opt('lines').col_span).toBe(6)
+  })
 })
 
 describe('POST /field-config/:collection/project', () => {

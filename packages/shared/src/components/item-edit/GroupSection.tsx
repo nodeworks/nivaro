@@ -248,9 +248,11 @@ function formatDisplayValue(value: unknown, field?: CMSField): string {
   // or a compact date ('date'/'datetime').
   const df = (() => {
     try {
-      const o = field?.options
-        ? (JSON.parse(String(field.options)) as { display_format?: string })
-        : null
+      // options arrive as an object from the field-config route, as text elsewhere
+      const raw = field?.options
+      const o = (raw == null ? null : typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+        display_format?: string
+      } | null
       return o?.display_format ?? null
     } catch {
       return null
