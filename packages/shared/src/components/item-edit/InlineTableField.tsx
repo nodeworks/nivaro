@@ -540,6 +540,12 @@ const ALL_PRESET_SENTINEL = '__all__'
  * (new record, addendum, save_mode 'pending') stages the change and an
  * immediate grid PATCHes it — the action never invents its own persistence.
  */
+/** options.open_rows: the drill-down sheet a read-only grid's row opens in. */
+export interface GridOpenRowsConfig {
+  layout_id?: number | null
+  width?: number | string | null
+}
+
 export interface GridStatConfig {
   label: string
   /** Expression — `{{$parent.amount}} - {{$sum.total}}`. */
@@ -1688,6 +1694,7 @@ export function InlineTableField({
   prefillParentId,
   parentFieldKey,
   readOnly: readOnlyProp = false,
+  openRows = null,
   lockedNote,
   emptyLabel,
   editorMode
@@ -1702,6 +1709,10 @@ export function InlineTableField({
   /** Same table display, but no editing: hides the Add toolbar, + Add row,
    *  row delete/undo, and blocks cell edit entry. */
   readOnly?: boolean
+  /** options.open_rows — on a read-only grid a click on a saved row opens that record in the
+   *  host's drill-down sheet (on by default where the host has one; `false` turns it off, an
+   *  object picks the sheet's form and width). An editable grid keeps its row editor. */
+  openRows?: GridOpenRowsConfig | false | null
   /** The form locked this grid (a placement lock rule): the sentence shown above the rows. */
   lockedNote?: string
   /** Names the empty state ("No deployments yet") instead of a bare "No rows". */
@@ -1803,6 +1814,20 @@ export function InlineTableField({
   const stagedRels = useStagedRelations()
   const addendumO2MEntries = useAddendumO2M()[parentFieldKey ?? ''] ?? []
   const isNew = parentId === 'new'
+  // A read-only grid's saved rows open their record in the host's side sheet (options.open_rows).
+  const openRow =
+    drill && readOnly && openRows !== false && !isNew
+      ? (row: Record<string, unknown>) => {
+          const id = row.id
+          if (id == null || id === '' || String(id).startsWith('pending:')) return
+          drill.open({
+            collection: relatedCollection,
+            itemId: String(id),
+            layoutId: openRows?.layout_id ?? null,
+            width: openRows?.width ?? null
+          })
+        }
+      : null
   const parentDraftCtx = useParentDraft()
   const reimportHandler = useReimportHandler()
   const realtime = useOptionalRealtime()
@@ -10108,7 +10133,7 @@ export function InlineTableField({
                           : undefined
                       }
                       aria-readonly={lineLock.readOnly || undefined}
-                      tabIndex={splitMode ? -1 : undefined}
+                      tabIndex={splitMode ? -1 : openRow ? 0 : undefined}
                       draggable={
                         enableReorder &&
                         !!rowOrderField &&
@@ -10120,7 +10145,20 @@ export function InlineTableField({
                       onDragOver={(e) => handleDragOver(e, ri)}
                       onDrop={handleDrop}
                       onDragEnd={handleDragEnd}
-                      onClick={() => !isEditing && !isPendingDelete && startEdit(displayRow)}
+                      onClick={() => {
+                        if (openRow) openRow(displayRow)
+                        else if (!isEditing && !isPendingDelete) startEdit(displayRow)
+                      }}
+                      onKeyDown={
+                        openRow
+                          ? (e) => {
+                              if (e.key !== 'Enter' || e.target !== e.currentTarget) return
+                              e.preventDefault()
+                              openRow(displayRow)
+                            }
+                          : undefined
+                      }
+                      data-open-row={openRow ? '' : undefined}
                       onBlur={(e) => {
                         if (!isEditing || saving || isPendingDelete) return
                         if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node))
@@ -10147,6 +10185,7 @@ export function InlineTableField({
                         'group/row border-b border-slate-100 transition-[color,background-color,opacity] duration-300',
                         isDragging ? 'opacity-40' : '',
                         isDropTarget ? 'border-t-2 border-t-nvr-cyan' : '',
+                        openRow ? 'outline-none focus-visible:bg-nvr-cyan/10' : '',
                         isPendingDelete
                           ? 'opacity-50 bg-red-50/40 cursor-default line-through dark:bg-red-900/10'
                           : '',

@@ -1092,6 +1092,13 @@ export const FieldRenderer = memo(function FieldRenderer({
             prefillParentId={prefillParentId}
             parentFieldKey={field.field}
             readOnly={field.readonly}
+            openRows={
+              opts.open_rows === false
+                ? false
+                : opts.open_rows && typeof opts.open_rows === 'object'
+                  ? (opts.open_rows as import('./InlineTableField').GridOpenRowsConfig)
+                  : null
+            }
             emptyLabel={field.label || undefined}
           />
         )
