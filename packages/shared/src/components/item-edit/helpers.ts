@@ -525,8 +525,13 @@ export const SENTINEL_FIELDS = new Set([
   '__pdf__',
   '__subtitle__'
 ])
+// A layout placement that is not a record field: built-in slots, record widgets and extension
+// slots (`__ext_<key>__`, drawn by ExtLayoutSlot). Without the last one a slot placed in a group
+// was also drawn as a text input labelled "Ext <key>" (FA vendors, 2026-12-15).
 export const isSentinelKey = (field: string) =>
-  SENTINEL_FIELDS.has(field) || (field.startsWith('__widget_') && field.endsWith('__'))
+  SENTINEL_FIELDS.has(field) ||
+  (field.startsWith('__widget_') && field.endsWith('__')) ||
+  /^__ext_[a-z][a-z0-9-]{1,60}__$/.test(field)
 
 export const EMPTY_NESTED_OPS: NestedOps = { created: [], updated: [], deleted: [] }
 

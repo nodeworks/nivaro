@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyDisplayTemplate, toLocalDatetime } from './helpers'
+import { applyDisplayTemplate, isSentinelKey, toLocalDatetime } from './helpers'
 
 // toLocalDatetime feeds <input type="datetime-local"> in FieldRenderer, and the
 // write path inverts it with `new Date(e.target.value).toISOString()`.
@@ -80,5 +80,19 @@ describe('applyDisplayTemplate without a template', () => {
     )
     expect(applyDisplayTemplate(undefined, { id: 'u-2', email: 'a@b.c' })).toBe('a@b.c')
     expect(applyDisplayTemplate(null, { id: 9, name: 'Zone 3', first_name: 'x' })).toBe('Zone 3')
+  })
+})
+
+describe('isSentinelKey', () => {
+  it('treats built-in slots, record widgets and extension slots as non-fields', () => {
+    expect(isSentinelKey('__pipeline__')).toBe(true)
+    expect(isSentinelKey('__widget_12__')).toBe(true)
+    expect(isSentinelKey('__ext_fa-vendors__')).toBe(true)
+    expect(isSentinelKey('__ext_fa-po-reconcile__')).toBe(true)
+  })
+  it('keeps real fields, including ones that merely contain ext', () => {
+    expect(isSentinelKey('vendor')).toBe(false)
+    expect(isSentinelKey('ext_fa_vendors')).toBe(false)
+    expect(isSentinelKey('__ext_Bad__')).toBe(false)
   })
 })
