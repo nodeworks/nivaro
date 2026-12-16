@@ -16,6 +16,7 @@ import { toast } from 'sonner'
 import { useItemEditAuth, useNivaroClient, useParentDraft } from '../../context'
 import { get, post } from '../../lib/commands'
 import { useAfterIdle } from '../../lib/defer'
+import { midSentence } from '../../lib/derived-causes'
 import { evaluateNumeric } from '../../lib/expression'
 import { createCellAnnouncer } from '../../lib/grid-cursors'
 import { parseMoneyInput } from '../../lib/money-input'
@@ -1093,7 +1094,7 @@ export function PlanGridField(props: {
   const anySplit = blocks.some((b) => b.mode === 'split')
   const plan = planLabel(compare)
   rowNameRef.current = (r) =>
-    `${r.key} ${plan.toLowerCase()}${r.cat != null ? ` · ${catLabel(r.cat)}` : ''}`
+    `${r.key} ${midSentence(plan)}${r.cat != null ? ` · ${catLabel(r.cat)}` : ''}`
   const actualName = compare?.label ?? compareSeries?.label ?? 'Actual'
   const closedLabel = closedThroughLabel(compare?.closed_through)
   const closedYear = compare?.closed_through ? Number(compare.closed_through.split('-')[0]) : null
@@ -1291,9 +1292,9 @@ export function PlanGridField(props: {
                   colSpan={cols.length + 2}
                   className='px-3 py-6 text-[12.5px] text-slate-500 dark:text-slate-400'
                 >
-                  {`No ${(emptyLabel ?? 'rows').toLowerCase()} yet.`}
+                  {`No ${midSentence(emptyLabel ?? 'rows')} yet.`}
                   {canEdit
-                    ? ` Add a ${titleOf(config.key_field).toLowerCase()} to start planning.`
+                    ? ` Add a ${midSentence(titleOf(config.key_field))} to start planning.`
                     : ''}
                 </td>
               </tr>
@@ -1404,7 +1405,7 @@ export function PlanGridField(props: {
                       colSpan={cols.length}
                       className='px-3 py-1 text-[12px] text-slate-500 dark:text-slate-400'
                     >
-                      {`No ${plan.toLowerCase()} for ${b.key}`}
+                      {`No ${midSentence(plan)} for ${b.key}`}
                       {canEdit && (
                         <button
                           type='button'
@@ -1610,7 +1611,7 @@ export function PlanGridField(props: {
                   ))}
                 {b.mode === 'split' && open && compare && unclassified && (
                   <ActualLine
-                    label={`${catLabel(UNCLASSIFIED)} · ${actualName.toLowerCase()}`}
+                    label={`${catLabel(UNCLASSIFIED)} · ${midSentence(actualName)}`}
                     tip={`${actualName} the source could not place in a category — it counts in the ${b.key} total only.`}
                     blockKey={b.key}
                     cat={UNCLASSIFIED}
@@ -1708,11 +1709,11 @@ export function PlanGridField(props: {
             client={client}
             used={usedKeys}
             onAdd={(k) => addKey(k)}
-            label={`Add ${titleOf(config.key_field).toLowerCase()}`}
+            label={`Add ${midSentence(titleOf(config.key_field))}`}
           />
           {compare?.closed_locked && !isAdmin && closedLabel && (
             <span className='text-[11.5px] text-slate-500 dark:text-slate-400'>
-              {`Periods through ${closedLabel} are closed — open a highlighted ${actualName.toLowerCase()} figure to reconcile one.`}
+              {`Periods through ${closedLabel} are closed — open a highlighted ${midSentence(actualName)} figure to reconcile one.`}
             </span>
           )}
         </div>
@@ -2078,7 +2079,7 @@ function ActualPopover(props: {
   const landed = result ? (result.targetPatch ?? result.patch) : {}
   const weightedPossible = targetOpen.some((c) => num(targetValues[c]) > 0.005)
   const defaultReason = useMemo(() => {
-    const base = `Reconciled ${title} to ${actualName.toLowerCase()} (${fmtFigure(actual)})`
+    const base = `Reconciled ${title} to ${midSentence(actualName)} (${fmtFigure(actual)})`
     if (mode === 'manual' && Math.abs(diff) >= 0.005)
       return `${base} — the ${fmtFigure(Math.abs(diff))} ${diff > 0 ? 'left over' : 'shortfall'} is placed by hand`
     if (!result || Math.abs(result.moved) < 0.005) return base
@@ -2113,13 +2114,13 @@ function ActualPopover(props: {
         {
           key: 'weighted',
           label: carry
-            ? `In proportion to the ${plan.toLowerCase()} already in ${carry.key}`
-            : `In proportion to the ${plan.toLowerCase()} already there`,
+            ? `In proportion to the ${midSentence(plan)} already in ${carry.key}`
+            : `In proportion to the ${midSentence(plan)} already there`,
           disabled: !weightedPossible
         },
         {
           key: 'manual',
-          label: `Match ${plan.toLowerCase()} to actuals in the closed month, and I will manually edit the remaining amount`
+          label: `Match ${midSentence(plan)} to actuals in the closed month, and I will manually edit the remaining amount`
         },
         { key: 'none', label: 'Nowhere — drop it from the plan' }
       ]
@@ -2216,7 +2217,7 @@ function ActualPopover(props: {
             data-plan-reconcile
           >
             <p className='font-medium text-slate-900 dark:text-slate-100'>
-              {`Set the ${plan.toLowerCase()} to ${fmtFigure(actual)} and put the ${fmtFigure(Math.abs(diff))} ${diff > 0 ? 'left over' : 'shortfall'}…`}
+              {`Set the ${midSentence(plan)} to ${fmtFigure(actual)} and put the ${fmtFigure(Math.abs(diff))} ${diff > 0 ? 'left over' : 'shortfall'}…`}
             </p>
             <div
               className='mt-1.5 space-y-1'
@@ -2279,7 +2280,7 @@ function ActualPopover(props: {
             )}
             {mode !== 'none' && Math.abs(result.unabsorbed) >= 0.005 && (
               <p className='mt-1 text-[11.5px] text-amber-700 dark:text-amber-300'>
-                {`${fmtFigure(Math.abs(result.unabsorbed))} has nowhere to go — it leaves the ${plan.toLowerCase()}.`}
+                {`${fmtFigure(Math.abs(result.unabsorbed))} has nowhere to go — it leaves the ${midSentence(plan)}.`}
               </p>
             )}
             <textarea
