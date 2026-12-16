@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-15T23:44:39.019Z",
+  "generated_at": "2026-12-16T01:40:21.974Z",
   "releases": [
+    {
+      "version": "0.3.278",
+      "tag": "v0.3.278",
+      "date": "2026-12-15T20:39:57-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "shared",
+              "text": "extension layout slots are not record fields",
+              "hash": "bee09e7e6"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.277",
       "tag": "v0.3.277",
-      "date": "2026-12-15T18:44:15-05:00",
+      "date": "2026-12-15T18:44:39-05:00",
       "sections": [
         {
           "label": "Added",
