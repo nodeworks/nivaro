@@ -1,4 +1,12 @@
-import { ArrowDown, ArrowUp, ChevronsDownUp, ChevronsUpDown, Download, Search } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Download,
+  Search
+} from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 import { evaluateNumeric } from '../lib/expression'
@@ -194,7 +202,64 @@ export interface QueryTableConfig {
     color?: string
     color_negative?: string
     total_color?: string
+    /** A year selector above the table listing every year the rows hold
+     *  (plus the starting year). Starts on `year_param` / `year` / the
+     *  current year; the choice is view state. */
+    year_picker?: boolean
+    /** Sum the years before / after the shown year into ONE "Prior years"
+     *  column before the first period and ONE "Later years" column after the
+     *  last, instead of one column per other year. Labels are configurable. */
+    before_after?: boolean | { before_label?: string; after_label?: string }
+    /** 'year+all' adds a total of the shown year beside the all-years total
+     *  (default 'all' = the all-years total only). */
+    totals?: 'all' | 'year+all'
+    /** Label of the shown year's total; `{year}` reads the year (default "{year} total"). */
+    year_total_label?: string
+    /** Label of the all-years total column (default "Total"). */
+    total_label?: string
+    /** Clicking an amount opens a tray listing what makes it up. The host
+     *  (PageRenderer) runs `query_slug` with `params`, where `$cell.period`
+     *  is the clicked column's period (see PivotCellClick) and
+     *  `$cell.<key_field>` the row's key value; `$param.` / `$row.` /
+     *  `$filters.` tokens work as in a sheet. A key the cell's rows do not
+     *  share is left out (the cell covers every value of it). Without it,
+     *  clicks keep their old meaning (a section row toggles). */
+    cell_drill?: PivotCellDrill
   }
+  /** Section order for tree_group_by: names listed here come first, in this
+   *  order; any other section follows alphabetically. */
+  tree_section_order?: string[]
+}
+
+/** What a pivot amount click opens (see `pivot.cell_drill`). */
+export interface PivotCellDrill {
+  query_slug: string
+  params?: Record<string, unknown>
+  /** Tray title; `{{cell.row}}`, `{{cell.column}}`, `{{cell.period_label}}`,
+   *  `{{cell.value}}` and `{{<key_field>}}` tokens (default "{{cell.row}} · {{cell.period_label}}"). */
+  title?: string
+  /** One quiet line above the tray's table, same tokens as the title. */
+  note?: string
+  /** Tray width (px number or CSS length; default 640). */
+  width?: number | string
+  table?: QueryTableConfig
+  row_click?: Record<string, unknown>
+  empty_label?: string
+}
+
+/** One amount click. `period` grammar: 'yyyy-MM' (a month), 'yyyy-Qn' (a
+ *  quarter), 'year:yyyy', 'before:yyyy' (every earlier year), 'after:yyyy'
+ *  (every later year), 'undated', 'all'. */
+export interface PivotCellClick {
+  period: string
+  periodLabel: string
+  columnLabel: string
+  rowLabel: string
+  /** Key-field values every row of the cell shares. */
+  keys: Record<string, unknown>
+  value: unknown
+  /** The leaf row clicked (null for section and totals cells). */
+  row: Record<string, unknown> | null
 }
 
 const MONTH_KEYS = [
@@ -230,15 +295,26 @@ const MONTH_LABELS = [
 export const UNDATED_KEY = 'Undated'
 
 /** Pivot long (key…, 'yyyy-MM', value) rows into one row per key tuple with
- *  month columns for `year`, one folded column per other year, and a total. */
+ *  month columns for `year`, one folded column per other year (or Prior /
+ *  Later years with `before_after`), and totals. `periods` names each
+ *  generated column's period (PivotCellClick grammar) for amount drills;
+ *  `years` lists every year a dated row falls in. */
 export function pivotQueryRows(
   rows: Array<Record<string, unknown>>,
   pivot: NonNullable<QueryTableConfig['pivot']>,
   resolvedYear: number,
   granularity: 'month' | 'quarter' = 'month'
-): { rows: Array<Record<string, unknown>>; columns: QueryTableColumn[] } {
+): {
+  rows: Array<Record<string, unknown>>
+  columns: QueryTableColumn[]
+  periods: Record<string, { period: string; label: string }>
+  years: number[]
+} {
   const byKey = new Map<string, Record<string, unknown>>()
   const otherYears = new Set<string>()
+  const seenYears = new Set<number>()
+  const beforeAfter = !!pivot.before_after
+  const yearAndAll = pivot.totals === 'year+all'
   let hasUndated = false
   for (const r of rows) {
     const key = pivot.key_fields.map((f) => String(r[f] ?? '')).join('|')
@@ -262,11 +338,21 @@ export function pivotQueryRows(
       continue
     }
     const val = Number(r[pivot.value_field]) || 0
-    if (Number(m[1]) === resolvedYear) {
+    const rowYear = Number(m[1])
+    seenYears.add(rowYear)
+    if (rowYear === resolvedYear) {
       const monthIdx = Number(m[2]) - 1
-      const mk =
-        granularity === 'quarter' ? `q${Math.floor(monthIdx / 3) + 1}` : MONTH_KEYS[monthIdx]
+      const valid = monthIdx >= 0 && monthIdx < 12
+      const mk = !valid
+        ? undefined
+        : granularity === 'quarter'
+          ? `q${Math.floor(monthIdx / 3) + 1}`
+          : MONTH_KEYS[monthIdx]
       if (mk) out[mk] = (Number(out[mk]) || 0) + val
+      if (yearAndAll && valid) out.year_total = (Number(out.year_total) || 0) + val
+    } else if (beforeAfter) {
+      const k = rowYear < resolvedYear ? 'prior' : 'later'
+      out[k] = (Number(out[k]) || 0) + val
     } else {
       otherYears.add(m[1])
       out[`y${m[1]}`] = (Number(out[`y${m[1]}`]) || 0) + val
@@ -275,6 +361,7 @@ export function pivotQueryRows(
   }
   const yearsBefore = [...otherYears].filter((y) => Number(y) < resolvedYear).sort()
   const yearsAfter = [...otherYears].filter((y) => Number(y) > resolvedYear).sort()
+  const ba = typeof pivot.before_after === 'object' ? pivot.before_after : {}
   const periodCols: QueryTableColumn[] =
     granularity === 'quarter'
       ? [1, 2, 3, 4].map((q) => ({
@@ -290,40 +377,57 @@ export function pivotQueryRows(
           sum: true
         }))
   const tint = pivot.color ? { color: pivot.color, color_negative: pivot.color_negative } : {}
+  const money = (field: string, label: string): QueryTableColumn => ({
+    field,
+    label,
+    format: 'currency' as const,
+    sum: true,
+    ...tint
+  })
+  const totalTint = pivot.total_color
+    ? { color: pivot.total_color, color_negative: pivot.color_negative }
+    : tint
+  const yearTotalLabel = (pivot.year_total_label ?? '{year} total').replace(
+    /\{year\}/g,
+    String(resolvedYear)
+  )
   const columns: QueryTableColumn[] = [
-    ...yearsBefore.map((y) => ({
-      field: `y${y}`,
-      label: y,
-      format: 'currency' as const,
-      sum: true,
-      ...tint
-    })),
+    ...(beforeAfter
+      ? [money('prior', ba.before_label ?? 'Prior years')]
+      : yearsBefore.map((y) => money(`y${y}`, y))),
     ...periodCols.map((c) => ({ ...c, ...tint })),
-    ...yearsAfter.map((y) => ({
-      field: `y${y}`,
-      label: y,
-      format: 'currency' as const,
-      sum: true,
-      ...tint
-    })),
-    ...(hasUndated
-      ? [{ field: 'undated', label: 'Undated', format: 'currency' as const, sum: true, ...tint }]
-      : []),
+    ...(beforeAfter
+      ? [money('later', ba.after_label ?? 'Later years')]
+      : yearsAfter.map((y) => money(`y${y}`, y))),
+    ...(hasUndated ? [money('undated', 'Undated')] : []),
+    ...(yearAndAll ? [{ ...money('year_total', yearTotalLabel), ...totalTint }] : []),
     ...(pivot.total !== false
-      ? [
-          {
-            field: 'total',
-            label: 'Total',
-            format: 'currency' as const,
-            sum: true,
-            ...(pivot.total_color
-              ? { color: pivot.total_color, color_negative: pivot.color_negative }
-              : tint)
-          }
-        ]
+      ? [{ ...money('total', pivot.total_label ?? 'Total'), ...totalTint }]
       : [])
   ]
-  return { rows: [...byKey.values()], columns }
+  // What each generated column covers, for amount drills (PivotCellClick).
+  const Y = String(resolvedYear)
+  const periods: Record<string, { period: string; label: string }> = {
+    prior: { period: `before:${Y}`, label: `Before ${Y}` },
+    later: { period: `after:${Y}`, label: `After ${Y}` },
+    undated: { period: 'undated', label: 'Undated' },
+    year_total: { period: `year:${Y}`, label: Y },
+    total: { period: 'all', label: 'All years' }
+  }
+  MONTH_KEYS.forEach((mk, i) => {
+    periods[mk] = {
+      period: `${Y}-${String(i + 1).padStart(2, '0')}`,
+      label: `${MONTH_LABELS[i]} ${Y}`
+    }
+  })
+  for (const q of [1, 2, 3, 4]) periods[`q${q}`] = { period: `${Y}-Q${q}`, label: `Q${q} ${Y}` }
+  for (const y of otherYears) periods[`y${y}`] = { period: `year:${y}`, label: y }
+  return {
+    rows: [...byKey.values()],
+    columns,
+    periods,
+    years: [...seenYears].sort((a, b) => a - b)
+  }
 }
 
 /** A cell value that counts as a number in a total (null / '' never do —
@@ -414,10 +518,15 @@ export function QueryTable({
   pivotYear,
   rowActions,
   emptyLabel,
-  emptyText
+  emptyText,
+  onCellClick
 }: {
   rows: Array<Record<string, unknown>>
   config?: QueryTableConfig
+  /** Pivot amount clicks (`pivot.cell_drill`): a month / year / total cell
+   *  whose rows can be named exactly. Section rows then toggle from their
+   *  label only. */
+  onCellClick?: (cell: PivotCellClick) => void
   /** Makes rows clickable (hover highlight); receives the (post-grouping) row. */
   onRowClick?: (row: Record<string, unknown>) => void
   /** Resolved pivot year (from the widget's params) — overrides config.pivot.year. */
@@ -440,6 +549,12 @@ export function QueryTable({
   // Sections whose open/closed state the user flipped away from the default.
   const [toggled, setToggled] = useState<Set<string>>(() => new Set())
   const [granularity, setGranularity] = useState<'month' | 'quarter'>('month')
+  // pivot.year_picker: the year the person picked (null = the starting year).
+  const [pickedYear, setPickedYear] = useState<number | null>(null)
+  const startYear = pivotYear ?? config?.pivot?.year ?? new Date().getFullYear()
+  // A new starting year from the host (a page filter changed) wins again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on startYear only
+  useEffect(() => setPickedYear(null), [startYear])
   // sortable / search / hide_empty (army4 a04-4, a12-7): view state only.
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
   const [query, setQuery] = useState('')
@@ -495,11 +610,33 @@ export function QueryTable({
 
   // Pivot long month rows into columns when configured.
   let pivotCols: QueryTableColumn[] | null = null
+  let pivotPeriods: Record<string, { period: string; label: string }> = {}
+  let pivotYearList: number[] = []
+  const shownYear = pickedYear ?? startYear
   if (config?.pivot) {
-    const year = pivotYear ?? config.pivot.year ?? new Date().getFullYear()
-    const res = pivotQueryRows(rows, config.pivot, year, granularity)
+    const res = pivotQueryRows(rows, config.pivot, shownYear, granularity)
     rows = res.rows
     pivotCols = res.columns
+    pivotPeriods = res.periods
+    pivotYearList = [...new Set([...res.years, startYear, shownYear])].sort((a, b) => a - b)
+  }
+  // Every pivoted row (before search / hide-empty): an amount drill is offered
+  // only when the cell's shared keys name exactly the rows it adds up.
+  const pivotedRows = rows
+  const pivotKeyFields = config?.pivot?.key_fields ?? []
+  const drillOn = !!onCellClick && !!pivotCols && !config?.group_by
+  const drillFields = new Set(drillOn ? (pivotCols ?? []).map((c) => c.field as string) : [])
+  const drillTarget = (covered: Array<Record<string, unknown>>): Record<string, unknown> | null => {
+    if (!covered.length) return null
+    const keys: Record<string, unknown> = {}
+    for (const f of pivotKeyFields) {
+      const first = String(covered[0][f] ?? '')
+      if (covered.every((r) => String(r[f] ?? '') === first)) keys[f] = covered[0][f]
+    }
+    const matching = pivotedRows.filter((r) =>
+      Object.entries(keys).every(([f, v]) => String(r[f] ?? '') === String(v ?? ''))
+    ).length
+    return matching === covered.length ? keys : null
   }
 
   // Group + sum numeric columns when configured.
@@ -827,6 +964,68 @@ export function QueryTable({
   const stickyActionsCls = (bg: string) =>
     sticky ? `sticky right-0 z-[2] ${ACTIONS_EDGE} ${bg}` : ''
 
+  /** An amount that opens what makes it up (pivot.cell_drill): only pivot
+   *  columns, only non-zero figures, only when the cell's rows can be named. */
+  const drillCell = (
+    c: QueryTableColumn,
+    value: unknown,
+    covered: Array<Record<string, unknown>>,
+    rowLabel: string,
+    leafRow: Record<string, unknown> | null,
+    content: ReactNode
+  ): ReactNode => {
+    if (!drillOn || !c.field || !drillFields.has(c.field)) return content
+    if (!isNumericValue(value) || Number(value) === 0) return content
+    const p = pivotPeriods[c.field]
+    if (!p) return content
+    const keys = drillTarget(covered)
+    if (!keys) return content
+    const columnLabel = c.label ?? titleize(c.field)
+    return (
+      <button
+        type='button'
+        data-qt-cell-drill={c.field}
+        aria-label={`What makes up ${fmt(value, c.format)} — ${rowLabel}, ${p.label}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onCellClick?.({
+            period: p.period,
+            periodLabel: p.label,
+            columnLabel,
+            rowLabel,
+            keys,
+            value,
+            row: leafRow
+          })
+        }}
+        className='-mx-1 cursor-pointer rounded px-1 tabular-nums decoration-1 underline-offset-[3px] transition-colors hover:bg-nvr-cyan/10 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60'
+      >
+        {content}
+      </button>
+    )
+  }
+
+  /** Section label as its own expand button (drill mode: the amounts on the
+   *  row open what makes them up, so only the label toggles). */
+  const treeToggleLabel = (label: string, collapsed: boolean, onToggle: () => void) => (
+    <button
+      type='button'
+      aria-expanded={!collapsed}
+      data-qt-tree-label=''
+      onClick={(e) => {
+        e.stopPropagation()
+        onToggle()
+      }}
+      className='-ml-1 inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1 text-left hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 dark:hover:text-slate-50'
+    >
+      <ChevronRight
+        aria-hidden
+        className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 dark:text-slate-500 ${collapsed ? '' : 'rotate-90'}`}
+      />
+      <span className='truncate'>{label}</span>
+    </button>
+  )
+
   const renderRow = (
     row: Record<string, unknown>,
     key: string,
@@ -857,7 +1056,16 @@ export function QueryTable({
             }}
             title={c.max_width ? String(cellValue(row, c) ?? '') : undefined}
           >
-            {j === 0 && firstColOverride !== undefined ? firstColOverride : cellBody(row, c)}
+            {j === 0 && firstColOverride !== undefined
+              ? firstColOverride
+              : drillCell(
+                  c,
+                  cellValue(row, c),
+                  [row],
+                  String((columns[0] && cellValue(row, columns[0])) ?? ''),
+                  row,
+                  cellBody(row, c)
+                )}
           </td>
         ))}
         {rowActions && (
@@ -910,8 +1118,13 @@ export function QueryTable({
       list.push(row)
       sections.set(k, list)
     }
+    const order = config.tree_section_order ?? []
+    const rank = (n: string) => {
+      const i = order.indexOf(n)
+      return i < 0 ? order.length : i
+    }
     const sectionRows = [...sections.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
       .map(([name, children]) => {
         const isCollapsed = config.tree_collapsed ? !toggled.has(name) : toggled.has(name)
         treeKeys.push({ key: name, startsCollapsed: !!config.tree_collapsed })
@@ -926,20 +1139,20 @@ export function QueryTable({
           if (c.field && c.field !== field) sumInto(c.field)
           if (c.stack) sumInto(c.stack)
         }
+        const toggleSection = () =>
+          setToggled((p) => {
+            const n = new Set(p)
+            if (n.has(name)) n.delete(name)
+            else n.add(name)
+            return n
+          })
         return (
           <FragmentRows
             key={name}
             header={
               <tr
-                className='cursor-pointer border-b border-slate-200 bg-slate-100/80 dark:border-border dark:bg-muted'
-                onClick={() =>
-                  setToggled((p) => {
-                    const n = new Set(p)
-                    if (n.has(name)) n.delete(name)
-                    else n.add(name)
-                    return n
-                  })
-                }
+                className={`${drillOn ? '' : 'cursor-pointer '}border-b border-slate-200 bg-slate-100/80 dark:border-border dark:bg-muted`}
+                onClick={drillOn ? undefined : toggleSection}
               >
                 {columns.map((c, j) => (
                   <td
@@ -951,11 +1164,13 @@ export function QueryTable({
                     )}
                   >
                     {j === 0
-                      ? `${isCollapsed ? '▸' : '▾'} ${name}`
+                      ? drillOn
+                        ? treeToggleLabel(name, isCollapsed, toggleSection)
+                        : `${isCollapsed ? '▸' : '▾'} ${name}`
                       : c.formula
                         ? fmtCell(evalRowFormula(c.formula, sums), c.format)
                         : c.field && c.field !== field && isNumeric(c)
-                          ? cellBody(sums, c)
+                          ? drillCell(c, sums[c.field], children, name, null, cellBody(sums, c))
                           : ''}
                   </td>
                 ))}
@@ -1019,20 +1234,20 @@ export function QueryTable({
                         if (c.field && c.field !== field) subSum(c.field)
                         if (c.stack) subSum(c.stack)
                       }
+                      const toggleSub = () =>
+                        setToggled((p) => {
+                          const n = new Set(p)
+                          if (n.has(subKey)) n.delete(subKey)
+                          else n.add(subKey)
+                          return n
+                        })
                       return (
                         <FragmentRows
                           key={subKey}
                           header={
                             <tr
-                              className='cursor-pointer border-b border-slate-200/80 bg-slate-100/70 dark:border-border/60 dark:bg-muted/50'
-                              onClick={() =>
-                                setToggled((p) => {
-                                  const n = new Set(p)
-                                  if (n.has(subKey)) n.delete(subKey)
-                                  else n.add(subKey)
-                                  return n
-                                })
-                              }
+                              className={`${drillOn ? '' : 'cursor-pointer '}border-b border-slate-200/80 bg-slate-100/70 dark:border-border/60 dark:bg-muted/50`}
+                              onClick={drillOn ? undefined : toggleSub}
                             >
                               {columns.map((c, j) => (
                                 <td
@@ -1041,11 +1256,20 @@ export function QueryTable({
                                   style={j === 0 ? { paddingLeft: 18 } : undefined}
                                 >
                                   {j === 0
-                                    ? `${subCollapsed ? '▸' : '▾'} ${sub}`
+                                    ? drillOn
+                                      ? treeToggleLabel(sub, subCollapsed, toggleSub)
+                                      : `${subCollapsed ? '▸' : '▾'} ${sub}`
                                     : c.formula
                                       ? fmtCell(evalRowFormula(c.formula, subSums), c.format)
                                       : c.field && c.field !== field && isNumeric(c)
-                                        ? cellBody(subSums, c)
+                                        ? drillCell(
+                                            c,
+                                            subSums[c.field],
+                                            kids,
+                                            sub,
+                                            null,
+                                            cellBody(subSums, c)
+                                          )
                                         : ''}
                                 </td>
                               ))}
@@ -1101,6 +1325,42 @@ export function QueryTable({
         )}
         {allOpen ? 'Collapse all' : 'Expand all'}
       </button>
+    ) : null
+
+  // pivot.year_picker: which year's months are broken out. Lists every year
+  // the rows hold (and the starting year), oldest first.
+  const yearPicker =
+    config?.pivot?.year_picker && pivotYearList.length > 1 ? (
+      <fieldset
+        aria-label='Year shown by month'
+        data-qt-year-picker=''
+        className='m-0 flex min-w-0 max-w-full items-center gap-2 border-0 p-0'
+      >
+        <span className='shrink-0 text-[11.5px] font-medium text-slate-500 dark:text-slate-400'>
+          Months of
+        </span>
+        <div className='inline-flex min-w-0 gap-0.5 overflow-x-auto rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-border dark:bg-muted/40'>
+          {pivotYearList.map((y) => {
+            const on = y === shownYear
+            return (
+              <button
+                key={y}
+                type='button'
+                aria-pressed={on}
+                data-qt-year={y}
+                onClick={() => setPickedYear(y === startYear ? null : y)}
+                className={`shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-[11.5px] font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 ${
+                  on
+                    ? 'bg-nvr-cyan text-white shadow-sm'
+                    : 'text-slate-500 hover:bg-white hover:text-slate-700 dark:text-slate-400 dark:hover:bg-card dark:hover:text-slate-200'
+                }`}
+              >
+                {y}
+              </button>
+            )
+          })}
+        </div>
+      </fieldset>
     ) : null
 
   const csvName =
@@ -1177,8 +1437,12 @@ export function QueryTable({
   return (
     <div className={sticky ? 'flex min-h-0 flex-1 flex-col' : undefined}>
       {viewTools && <div className='shrink-0 pb-2'>{viewTools}</div>}
-      {(config?.pivot?.quarter_toggle || (config?.toggles?.length ?? 0) > 0 || treeToggle) && (
+      {(config?.pivot?.quarter_toggle ||
+        (config?.toggles?.length ?? 0) > 0 ||
+        treeToggle ||
+        yearPicker) && (
         <div className='flex shrink-0 flex-wrap items-center justify-between gap-2 pb-2'>
+          {yearPicker}
           {(config?.toggles?.length ?? 0) > 0 ? (
             <div className='inline-flex gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-border dark:bg-muted/40'>
               {config!.toggles!.map((t) => {
@@ -1207,7 +1471,7 @@ export function QueryTable({
                 )
               })}
             </div>
-          ) : (
+          ) : yearPicker ? null : (
             <span />
           )}
           <div className='ml-auto flex items-center gap-2'>
@@ -1415,7 +1679,14 @@ export function QueryTable({
                         : c.sum || c.formula
                           ? c.formula
                             ? fmtCell(evalRowFormula(c.formula, totals), c.format)
-                            : cellBody(totals, c)
+                            : drillCell(
+                                c,
+                                c.field ? totals[c.field] : null,
+                                effective,
+                                'Total',
+                                null,
+                                cellBody(totals, c)
+                              )
                           : ''}
                     </td>
                   ))}

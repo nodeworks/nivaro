@@ -42,6 +42,49 @@ export const lowCodePageBuilder: DocSection = {
       type: 'p',
       text: 'A query widget\'s `row_click.sheet` (and each `row_actions[].sheet`) takes `title`, `width`, `tabs` (each a nested query view or a matrix), an optional `header` — `{ query_slug, params, stats }`, a query of its own rendered as stat tiles above the tabs with the same `$row.` / `$param.` / `$filters.` tokens as a tab — and `initial_tab`, the zero-based tab to open first. The header and each tab may carry a `note`: one quiet line saying what the figures cover ("Project lifetime — every funding year" over the tiles, "Spend dated in {{funding_years}}" over a filtered tab), where `{{param}}` reads that view\'s resolved params and an unset one reads `all`.'
     },
+    { type: 'h3', text: 'Month pivots' },
+    {
+      type: 'p',
+      text: "A query table's `pivot` turns long rows (keys, a `yyyy-MM` date, a value) into one row per key with Jan–Dec of one year. By default every other year gets its own column, an `Undated` column appears when rows carry that key, and `Total` sums everything. These keys change that:"
+    },
+    {
+      type: 'table',
+      head: ['Key', 'Meaning'],
+      rows: [
+        [
+          'year / year_param',
+          'Which year is broken out by month: a fixed year, or the first value of a widget param. Without either, the current year'
+        ],
+        [
+          'year_picker',
+          'A row of year buttons above the table listing every year the rows hold. Picking one re-breaks the grid into that year’s months; nothing is re-queried'
+        ],
+        [
+          'before_after',
+          '`true` (or `{ before_label, after_label }`) sums every earlier year into one Prior years column before Jan and every later year into one Later years column after Dec, instead of a column per year'
+        ],
+        [
+          "totals: 'year+all'",
+          'Adds a total of the shown year beside the all-years total. `year_total_label` (`{year}` reads the year) and `total_label` name them'
+        ],
+        [
+          'cell_drill',
+          'Clicking an amount opens a side tray with what makes it up: `{ query_slug, params, title, note, width, table, row_click, empty_label }`. Section rows then expand from their label only'
+        ]
+      ]
+    },
+    {
+      type: 'p',
+      text: "A `cell_drill` param may read the clicked cell: `$cell.period` is the column's period — `yyyy-MM` (a month), `yyyy-Qn` (a quarter in the quarterly view), `year:yyyy`, `before:yyyy` (every earlier year), `after:yyyy` (every later year), `undated` or `all` — and `$cell.<key field>` the row's key value. A key the cell's rows do not share is left out, so a section or totals cell covers every value of it; a cell whose rows cannot be named that way (a sub-section, or a total under a search) is not clickable. `$param.`, `$row.` and `$filters.` tokens work as in a sheet. The title and note take `{{cell.row}}`, `{{cell.column}}`, `{{cell.period_label}}` and `{{cell.value}}`. Write the drill query so its rows add up to the cell: same sources, filters and date rule as the grid's query."
+    },
+    {
+      type: 'pre',
+      code: "pivot: { date_field: 'spend_date', value_field: 'spend', key_fields: ['category', 'core_group'], year_picker: true, before_after: true, totals: 'year+all', total_label: 'Project total', cell_drill: { query_slug: 'project-spend-detail', params: { projects: '$param.projects', category: '$cell.category', period: '$cell.period' } } }"
+    },
+    {
+      type: 'p',
+      text: "A tree table's `tree_section_order` lists section names to show first, in that order; any other section follows alphabetically."
+    },
     { type: 'h3', text: 'Query widget filters' },
     {
       type: 'p',

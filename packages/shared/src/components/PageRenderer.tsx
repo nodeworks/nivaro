@@ -47,7 +47,12 @@ import { type CustomQueryEnvelope, LiveCacheStamp } from './CacheStamp'
 import { RelationCombobox } from './item-edit/RelationCombobox'
 import { MatrixEditor, type MatrixEditorConfig } from './MatrixEditor'
 import { QueryStatStrip, type QueryWidgetStat } from './QueryStatStrip'
-import { QueryTable, type QueryTableConfig } from './QueryTable'
+import {
+  type PivotCellClick,
+  type PivotCellDrill,
+  QueryTable,
+  type QueryTableConfig
+} from './QueryTable'
 import { RecordDrilldownSheet } from './RecordDrilldownSheet'
 import { RecordGridEditor, type RecordGridEditorConfig } from './RecordGridEditor'
 import { SheetHeaderBody } from './SheetHeaderBody'
@@ -721,6 +726,61 @@ export function resolveSheetConfig(
       unresolved.push(k)
   }
   return { ...config, params, ...(unresolved.length ? { unresolved_params: unresolved } : {}) }
+}
+
+/** The tray a pivot amount click opens (`pivot.cell_drill`): its title, note
+ *  and the query view with params resolved. `$cell.period` and the other
+ *  `$cell.<name>` tokens read the click (`period`, `period_label`, `column`,
+ *  `row`, or a key field the cell's rows share); every other token goes
+ *  through `resolveOther` (the sheet resolver). A param that resolved to
+ *  nothing is left out, so the query treats it as unfiltered. */
+export function cellDrillView(
+  drill: PivotCellDrill,
+  cell: PivotCellClick,
+  resolveOther: (v: unknown) => unknown
+): { title: string; note?: string; config: QueryWidgetConfig } {
+  const value = Number(cell.value)
+  const ctx: Record<string, unknown> = {
+    ...cell.keys,
+    'cell.row': cell.rowLabel,
+    'cell.column': cell.columnLabel,
+    'cell.period': cell.period,
+    'cell.period_label': cell.periodLabel,
+    'cell.value': Number.isFinite(value)
+      ? value.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+      : ''
+  }
+  const cellToken = (name: string): unknown => {
+    if (name === 'period') return cell.period
+    if (name === 'period_label') return cell.periodLabel
+    if (name === 'column') return cell.columnLabel
+    if (name === 'row') return cell.rowLabel
+    return cell.keys[name]
+  }
+  const params: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(drill.params ?? {})) {
+    const r =
+      typeof v === 'string' && v.startsWith('$cell.')
+        ? cellToken(v.slice('$cell.'.length))
+        : resolveOther(v)
+    if (r !== undefined && r !== null && r !== '') params[k] = r
+  }
+  const fill = (t: string) =>
+    t.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, f: string) => {
+      const v = ctx[f]
+      return v == null ? '' : String(v)
+    })
+  return {
+    title: fill(drill.title ?? '{{cell.row}} · {{cell.period_label}}'),
+    ...(drill.note ? { note: fill(drill.note) } : {}),
+    config: {
+      query_slug: drill.query_slug,
+      params,
+      ...(drill.table ? { table: drill.table } : {}),
+      ...(drill.row_click ? { row_click: drill.row_click as QueryRowClick } : {}),
+      ...(drill.empty_label ? { empty_label: drill.empty_label } : {})
+    }
+  }
 }
 
 /** "Total of 9 projects": the title of a sheet opened from a totals row. The
@@ -1723,6 +1783,24 @@ function QueryWidgetInner({ config: cfg }: { config: QueryWidgetConfig }) {
         }
       }
     : undefined
+  const cellDrill = cfg.table?.pivot?.cell_drill
+  const openCellDrill = cellDrill
+    ? (cell: PivotCellClick) => {
+        const view = cellDrillView(cellDrill, cell, (v) =>
+          resolveSheetValue(v, cell.row, data ?? [], effectiveParams, filterSel, cfg.filters)
+        )
+        setSheetState({
+          def: {
+            title: view.title,
+            width: cellDrill.width ?? 640,
+            resolvedTabs: [{ label: 'Detail', note: view.note, config: view.config }],
+            header: null,
+            initialTab: 0
+          },
+          row: null
+        })
+      }
+    : undefined
   const rowActions = cfg.row_actions?.length
     ? cfg.row_actions.map((a) => ({
         label: a.label,
@@ -1772,6 +1850,7 @@ function QueryWidgetInner({ config: cfg }: { config: QueryWidgetConfig }) {
           }
           onRowClick={handleRow}
           rowActions={rowActions}
+          onCellClick={openCellDrill}
           emptyText={cfg.empty_label}
           pivotYear={
             cfg.table?.pivot?.year_param
