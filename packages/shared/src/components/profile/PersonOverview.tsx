@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   Undo2,
   UserRound,
+  UserRoundCog,
   Users,
   X
 } from 'lucide-react'
@@ -28,6 +29,7 @@ import {
   SectionCard,
   usePersonUrl
 } from './primitives'
+import { ReplaceOwnerDialog } from './ReplaceOwnerDialog'
 import { errorText, type PersonProfile, useInvalidatePerson } from './types'
 
 const dateLong = (iso: string | null) =>
@@ -456,6 +458,11 @@ export function ResponsibilitiesCard({
   const urlOf = usePersonUrl()
   const tasksHref = nav.consoleUrl ? nav.consoleUrl('/tasks') : '/tasks'
   const nothing = p.seats.length === 0 && p.scopes.length === 0 && p.open_tasks === 0
+  // Replace owner (admins): every seat behind the counts below, handed on in one pass.
+  const [replace, setReplace] = useState<{
+    step: { pipeline: string; state: string } | null
+  } | null>(null)
+  const canReplace = isAdmin && p.seat_count > 0
   return (
     <SectionCard
       icon={<BriefcaseBusiness className='h-4 w-4' />}
@@ -465,8 +472,29 @@ export function ResponsibilitiesCard({
           ? `${p.seat_count} owner-group seat${p.seat_count === 1 ? '' : 's'}`
           : undefined
       }
+      actions={
+        canReplace ? (
+          <button
+            type='button'
+            onClick={() => setReplace({ step: null })}
+            data-replace-owner-open
+            className='inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 hover:bg-muted dark:border-border dark:bg-background dark:text-slate-200'
+          >
+            <UserRoundCog className='h-3.5 w-3.5' />
+            Replace owner
+          </button>
+        ) : undefined
+      }
       testId='responsibilities'
     >
+      {canReplace && replace && (
+        <ReplaceOwnerDialog
+          open
+          onOpenChange={(v) => !v && setReplace(null)}
+          person={{ id: p.id, name: p.name }}
+          initialStep={replace.step}
+        />
+      )}
       {nothing ? (
         <EmptyLine>No approval seats, scopes or open tasks.</EmptyLine>
       ) : (
@@ -483,18 +511,35 @@ export function ResponsibilitiesCard({
                       {t.template_name}
                     </span>
                     <span className='mt-1 flex flex-wrap gap-1'>
-                      {t.states.map((s) => (
-                        <Pill
-                          key={s.key}
-                          tone='neutral'
-                          title={`${s.groups} owner group${s.groups === 1 ? '' : 's'}`}
-                        >
-                          {s.label}
-                          {s.groups > 1 && (
-                            <span className='font-mono text-[10px] opacity-70'>×{s.groups}</span>
-                          )}
-                        </Pill>
-                      ))}
+                      {t.states.map((s) => {
+                        const pill = (
+                          <Pill
+                            key={s.key}
+                            tone='neutral'
+                            title={`${s.groups} owner group${s.groups === 1 ? '' : 's'}`}
+                          >
+                            {s.label}
+                            {s.groups > 1 && (
+                              <span className='font-mono text-[10px] opacity-70'>×{s.groups}</span>
+                            )}
+                          </Pill>
+                        )
+                        return canReplace ? (
+                          <button
+                            key={s.key}
+                            type='button'
+                            data-tip='See these seats'
+                            onClick={() =>
+                              setReplace({ step: { pipeline: t.template_name, state: s.label } })
+                            }
+                            className='rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan [&>span]:hover:ring-1 [&>span]:hover:ring-nvr-cyan/60'
+                          >
+                            {pill}
+                          </button>
+                        ) : (
+                          <span key={s.key}>{pill}</span>
+                        )
+                      })}
                     </span>
                   </li>
                 ))}

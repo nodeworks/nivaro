@@ -279,6 +279,7 @@ import { orphanRoutes } from './orphans.js'
 import { overviewRoutes } from './overview.js'
 import { overviewPageRoutes } from './overview-page.js'
 import { overviewTodayRoutes } from './overview-today.js'
+import { ownerSeatRoutes } from './owner-seats.js'
 import { pagesRoutes } from './pages.js'
 import { partnerApiRoutes } from './partner/index.js'
 import { partnerAuthRoutes } from './partner-auth.js'
@@ -622,6 +623,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(viewSubscriptionsRoutes, { prefix: '/view-subscriptions' })
   await app.register(coverageGapsRoutes)
   await app.register(inactiveUserLinkRoutes, { prefix: '/inactive-user-links' })
+  // People → Responsibilities → Replace owner (admins): a person's owner-matrix seats.
+  await app.register(ownerSeatRoutes, { prefix: '/owner-seats' })
   await app.register(orphanRoutes, { prefix: '/orphans' })
   await app.register(slowScreensRoutes, { prefix: '/slow-screens' })
   await app.register(delegationRoutes)

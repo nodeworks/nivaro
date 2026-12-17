@@ -179,6 +179,25 @@ export const peoplePageGuide: DocSection = {
 → 200 { "data": { "role": {...} | null, "scopes": [...], "teams": { "add": [...], "keeps": [...] }, "empty": false, "applied": false } }
 → 400 "Pick a different person to copy from"`
     },
+    { type: 'h2', id: 'people-replace-owner', text: 'Replace owner (approval seats)' },
+    {
+      type: 'p',
+      text: 'Administrators: the Responsibilities card on someone’s page has a **Replace owner** button whenever the person sits in owner groups. It opens every owner seat they hold — one row per pipeline step and Region / Zone / Project Type / Project (the owner matrix dimensions, in matrix order; "Any" = the group does not narrow that dimension), grouped by pipeline step, with who else owns each seat and an "Only owner" mark where nobody else does. Clicking a step pill in the Approves list opens the table narrowed to that step. Filter by text or step, tick rows, a whole step, or everything shown, pick one or more new owners (up to 10), and replace in one two-press action: each new owner is added where they do not already sit and the person comes off the chosen seats. "Keep … on these seats too" adds the new owners without taking the person off — for a hand-over period. Use it when someone leaves or changes roles before their account is suspended. Every touched pipeline’s owner matrix is snapshotted first (pipeline editor → Owner matrix → versions), and the change is one activity row (`owner-seats-replace`).'
+    },
+    {
+      type: 'pre',
+      code: `GET  /api/owner-seats/:userId                 (admin)
+→ 200 { "data": { "columns": ["Region", "Zone", "Project Type", "Project"],
+                  "rows": [{ "id": 22414, "pipeline": "Bid Approval", "state": "Waiting on approval",
+                             "values": { "Region": "BLT", "Zone": "EAST", "Project Type": "CMTS" },
+                             "others": ["…"], "teams": 0, "is_default": false }] } }
+
+POST /api/owner-seats/:userId/replace         (admin)
+{ "ids": [22414, 23601], "to": ["<user id>", "<user id>"], "keep": false }   // or "all": true
+→ 200 { "data": { "seats": 2, "added": 3, "already": 1, "removed": 2, "pipelines": 1 } }
+→ 400 NO_SEATS | NO_SUCCESSOR | TOO_MANY_SUCCESSORS | SAME_PERSON
+→ 422 SUCCESSOR_NOT_ACTIVE   (suspended, redacted or service accounts)`
+    },
     { type: 'h2', id: 'people-view-as', text: 'View as' },
     {
       type: 'p',
