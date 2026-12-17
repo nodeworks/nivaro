@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-16T17:40:01.429Z",
+  "generated_at": "2026-12-17T15:56:54.277Z",
   "releases": [
+    {
+      "version": "0.3.281",
+      "tag": "v0.3.281",
+      "date": "2026-12-17T10:56:31-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": null,
+              "text": "Replace owner — hand a person's approval seats to new owners",
+              "hash": "ba23dd654"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": null,
+              "text": "edit lock lets open list fields through a parent write",
+              "hash": "2ba5e943b"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.280",
       "tag": "v0.3.280",
-      "date": "2026-12-16T12:39:38-05:00",
+      "date": "2026-12-16T12:40:01-05:00",
       "sections": [
         {
           "label": "Fixed",
