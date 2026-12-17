@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-17T18:58:40.522Z",
+  "generated_at": "2026-12-17T20:01:30.493Z",
   "releases": [
+    {
+      "version": "0.3.283",
+      "tag": "v0.3.283",
+      "date": "2026-12-17T15:01:10-05:00",
+      "sections": [
+        {
+          "label": "Documentation",
+          "entries": [
+            {
+              "section": "Documentation",
+              "scope": null,
+              "text": "take the Funding Authorizations guide out of core docs",
+              "hash": "31f638de6"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.282",
       "tag": "v0.3.282",
-      "date": "2026-12-17T13:58:19-05:00",
+      "date": "2026-12-17T13:58:40-05:00",
       "sections": [
         {
           "label": "Other",
