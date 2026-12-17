@@ -670,7 +670,15 @@ function skipsAdminOnlyTier(reason: EditLockExemption | undefined): boolean {
 export async function assertNotEditLocked(
   user: User | null | undefined,
   collection: string,
-  opts: { ids?: Array<string | number>; payload?: Record<string, unknown> | null },
+  opts: {
+    ids?: Array<string | number>
+    payload?: Record<string, unknown> | null
+    /** The record's list / link fields this write changes (nested one-to-many
+     *  rows, many-to-many links). The items service takes them out of the
+     *  payload before it gets here, so without them an `open_fields` list field
+     *  (a workflow's forecasts, notes, PO links) could never pass. */
+    aliasFields?: readonly string[]
+  },
   req?: FastifyRequest,
   tiers: { adminOnlyTier?: boolean; allowWhenLocked?: EditLockExemption } = {}
 ): Promise<void> {
@@ -731,7 +739,9 @@ export async function assertNotEditLocked(
 
   // Either tier: an update of the record that writes nothing but open
   // fields (a delete has no payload; `id` and `_` keys are not fields).
-  const written = Object.keys(opts.payload ?? {}).filter((k) => k !== 'id' && !k.startsWith('_'))
+  const written = [
+    ...new Set([...Object.keys(opts.payload ?? {}), ...(opts.aliasFields ?? [])])
+  ].filter((k) => k !== 'id' && !k.startsWith('_'))
   const onlyOpenFields = (open: string[] | undefined) =>
     !!opts.payload && written.length > 0 && written.every((k) => !!open?.includes(k))
 

@@ -920,6 +920,38 @@ describe('always-open fields (edit_lock.open_fields)', () => {
     ).toBeNull()
   })
 
+  it('an open list field written as nested rows or links passes (the items service lifts it out of the payload)', async () => {
+    t.tables.nivaro_workflow_instances = [
+      { id: 'i3', current_state: 's10', key: 'completed', label: 'Completed', completed_at: 'x' }
+    ]
+    t.tables.nivaro_collections[0].summary_mode_rules = JSON.stringify({
+      edit_lock: {
+        states: ['waiting_l1'],
+        children: ['workflow_line_items'],
+        open_fields: ['internal_contact', 'forecasts'],
+        admin_only: { states: ['waiting_po', 'completed'], open_fields: ['is_on_hold'] }
+      }
+    })
+    forgetEditLockPlan()
+    const nested = (who: string, aliasFields: string[], payload: Record<string, unknown> = {}) =>
+      assertNotEditLocked(
+        userOf(who),
+        'workflows',
+        { ids: [100], payload, aliasFields },
+        reqAs(who)
+      )
+    await expect(nested('U-CJ', ['forecasts'])).resolves.toBeUndefined()
+    await expect(
+      nested('U-CJ', ['forecasts'], { internal_contact: 'U-NEW' })
+    ).resolves.toBeUndefined()
+    // a list field not named open still refuses, alone or beside an open one
+    await expect(nested('U-CJ', ['divisions'])).rejects.toBeInstanceOf(EditLockedError)
+    await expect(nested('U-CJ', ['forecasts', 'divisions'])).rejects.toBeInstanceOf(EditLockedError)
+    await expect(nested('U-CJ', ['forecasts'], { project: 5 })).rejects.toBeInstanceOf(
+      EditLockedError
+    )
+  })
+
   it('a lock held for open fields alone gives way to the creator at an approval step only', async () => {
     t.tables.nivaro_workflow_instances = [
       { id: 'i1', current_state: 's1', key: 'waiting_l1', label: 'Level 1 Approval' }

@@ -8831,7 +8831,11 @@ export async function updateOne(
   await assertNotEditLocked(
     user,
     collection,
-    { ids: [id], payload: data },
+    {
+      ids: [id],
+      payload: data,
+      aliasFields: [...nestedWrites.map((w) => w.field), ...aliasWrites.map((w) => w.field)]
+    },
     req,
     opts?.skipAdminOnlyLock ? { adminOnlyTier: false } : {}
   )
