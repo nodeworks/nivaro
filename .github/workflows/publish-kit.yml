@@ -41,6 +41,13 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           cache: 'pnpm'
 
+      # npm trusted publishing: the publish below signs in with this run's OIDC token (id-token:
+      # write), never a stored npm token (granular tokens were revoked 2026-12-17). It needs npm
+      # 11.5.1 or newer; Node 22 ships npm 10. The package's npm settings name this repository and
+      # this workflow file as its trusted publisher.
+      - name: npm with trusted publishing
+        run: npm install -g npm@^11.5.1
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -72,7 +79,6 @@ jobs:
         if: steps.meta.outputs.already != 'true'
         working-directory: packages/extension-kit
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # npm provenance attestation (npm and pnpm both read it).
           NPM_CONFIG_PROVENANCE: 'true'
           VERSION: ${{ steps.meta.outputs.version }}

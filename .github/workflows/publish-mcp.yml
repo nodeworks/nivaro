@@ -41,6 +41,13 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           cache: 'pnpm'
 
+      # npm trusted publishing: the publish below signs in with this run's OIDC token (id-token:
+      # write), never a stored npm token (granular tokens were revoked 2026-12-17). It needs npm
+      # 11.5.1 or newer; Node 22 ships npm 10. The package's npm settings name this repository and
+      # this workflow file as its trusted publisher.
+      - name: npm with trusted publishing
+        run: npm install -g npm@^11.5.1
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -76,14 +83,15 @@ jobs:
         if: steps.meta.outputs.already != 'true'
         working-directory: packages/mcp
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # npm provenance attestation (npm and pnpm both read it).
           NPM_CONFIG_PROVENANCE: 'true'
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          # pnpm publish rewrites the workspace:* dependency on @nivaro/sdk to its exact
-          # version — release the SDK first when the server needs new SDK commands.
-          if pnpm publish --access public --no-git-checks; then exit 0; fi
+          # pnpm pack rewrites the workspace:* dependency on @nivaro/sdk to its exact version
+          # (release the SDK first when the server needs new SDK commands); npm publishes the
+          # tarball, because npm is what signs in through trusted publishing.
+          TARBALL="$(pnpm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)"
+          if npm publish "$TARBALL" --access public --provenance; then exit 0; fi
           # `npm view` (full metadata) and the tarball URL both lag a fresh
           # publish; the abbreviated install-metadata document reflects it at
           # once. Cache-bust the query so a CDN copy can't answer.
