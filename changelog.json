@@ -1,10 +1,29 @@
 {
-  "generated_at": "2026-12-17T20:01:30.493Z",
+  "generated_at": "2026-12-17T23:58:23.229Z",
   "releases": [
+    {
+      "version": "0.3.284",
+      "tag": "v0.3.284",
+      "date": "2026-12-17T18:58:01-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "query-table",
+              "text": "pivot year picker, prior/later years, year total and amount drill",
+              "hash": "683dcab0d"
+            }
+          ]
+        }
+      ],
+      "count": 1
+    },
     {
       "version": "0.3.283",
       "tag": "v0.3.283",
-      "date": "2026-12-17T15:01:10-05:00",
+      "date": "2026-12-17T15:01:30-05:00",
       "sections": [
         {
           "label": "Documentation",
