@@ -1,6 +1,10 @@
 import type { DocSection } from '../types.js'
 
-/** Funding Authorizations (EFP): a pre-approved slice of a PUB that PO requests draw down. */
+/** Funding Authorizations (EFP): a pre-approved slice of a PUB that PO requests draw down.
+ *
+ * NOT in navSections (index.ts): Funding Authorizations are an EFP extension feature, off on EFP
+ * production (EFP_FA), and this guide still describes the automatic FAs that were dropped on
+ * 2026-12-17. Kept as the source for an extension-side guide; do not list it in core docs. */
 export const fundingAuthorizationsGuide: DocSection = {
   id: 'funding-authorizations',
   label: 'Funding Authorizations',

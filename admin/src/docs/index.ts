@@ -46,7 +46,6 @@ export * from './sections/features.js'
 export * from './sections/field-display.js'
 export * from './sections/field-rules.js'
 export * from './sections/file-downloads.js'
-export * from './sections/funding-authorizations.js'
 export * from './sections/graphql.js'
 export * from './sections/help-videos.js'
 export * from './sections/hub.js'
@@ -351,7 +350,6 @@ import { fieldDisplaySettingsGuide } from './sections/field-display.js'
 import { fieldRulesGuide } from './sections/field-rules.js'
 import { fileDownloadsGuide } from './sections/file-downloads.js'
 import { formHiddenAndFieldComments } from './sections/form-explain-comment'
-import { fundingAuthorizationsGuide } from './sections/funding-authorizations.js'
 import {
   graphqlAuth,
   graphqlFilters,
@@ -795,7 +793,6 @@ export const navSections: NavGroup[] = [
       userMicrosoftGuide,
       userWorkspacesGuide,
       partnerWorkspacesGuide,
-      fundingAuthorizationsGuide,
       partnerChatGuide,
       partnerInsightsGuide,
       userExternalApisGuide,
