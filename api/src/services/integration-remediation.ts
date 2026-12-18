@@ -122,8 +122,9 @@ export async function remediationEnabled(): Promise<boolean> {
 }
 
 /**
- * The most recent request ever made for this record on this API AND THIS
- * ENDPOINT — what "re-fire" and "send now on a `missing` row" both mean when
+ * The most recent request ever made for this record on this API, THIS
+ * ENDPOINT AND THIS KIND (the submission's own obligation names the kind) —
+ * what "re-fire" and "send now on a `missing` row" both mean when
  * there is no submission tied to the obligation itself. Shared by `sendNow`
  * (a person clicked Send now on a `missing` row) and `runMissingRefirePass`
  * (the sweep did the same thing automatically), so the two can never
@@ -141,12 +142,22 @@ async function mostRecentSubmissionFor(
   api: string,
   collection: string,
   item: string,
-  endpointPath: string
+  endpointPath: string,
+  kind: string
 ): Promise<{ id: number } | undefined> {
   const endpoint = String(endpointPath ?? '').trim()
-  if (endpoint === '') return undefined
+  if (endpoint === '' || !kind) return undefined
   return (await db('nivaro_erp_submissions as es')
     .join('nivaro_external_apis as api', 'api.id', 'es.external_api')
+    // Only a request made FOR THIS KIND. One endpoint can carry several kinds
+    // (MWF's /update_workflow.php carries the state push, the requisition id,
+    // the PO number and notes): the newest request on the endpoint alone was a
+    // sibling's body — a PO-number re-fire repeated a state push with no PO
+    // number, MWF accepted it, and the ledger called it sent (EFP CR26-81719,
+    // 2026-12-11). No request of this kind = nothing to repeat.
+    .join('nivaro_integration_obligations as o', 'o.id', 'es.obligation_id')
+    .where('o.kind', kind)
+    .where('o.api', api)
     .where('es.collection', collection)
     .where('es.item', String(item))
     .where('api.name', api)
@@ -699,7 +710,8 @@ export async function sendNow(obligationId: number, userId: string | null): Prom
     row.api,
     row.collection,
     row.item,
-    String(def?.endpoint_path ?? '')
+    String(def?.endpoint_path ?? ''),
+    String(row.kind ?? '')
   )
   if (!prior) {
     return fresh
@@ -964,7 +976,8 @@ export async function runMissingRefirePass(
       r.api,
       r.collection,
       r.item,
-      String(def?.endpoint_path ?? '')
+      String(def?.endpoint_path ?? ''),
+      String(r.kind ?? '')
     )
     if (!prior) {
       queued++

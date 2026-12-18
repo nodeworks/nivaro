@@ -705,6 +705,35 @@ describe('runMissingRefirePass — gate on', () => {
     )
   })
 
+  it("scopes the prior-request lookup to the kind's own requests — never a sibling kind's body on a shared endpoint", async () => {
+    registerObligationKind(refireableKind())
+    const settings = settingsChain(true)
+    const missingRows = chain({
+      select: vi
+        .fn()
+        .mockResolvedValue([
+          { id: 11, api: 'Partner', kind: 'outbound', collection: 'workflows', item: '2' }
+        ])
+    })
+    const priorLookup = chain({ first: vi.fn().mockResolvedValue(undefined) })
+    mockedDb().mockImplementation(((table: string) => {
+      if (table === 'nivaro_settings') return settings
+      if (table === 'nivaro_integration_obligations') return missingRows
+      if (table === 'nivaro_erp_submissions as es') return priorLookup
+      throw new Error(`unexpected table: ${table}`)
+    }) as never)
+
+    expect(await runMissingRefirePass()).toEqual({ refired: 0, queued: 1 })
+
+    expect(priorLookup.join).toHaveBeenCalledWith(
+      'nivaro_integration_obligations as o',
+      'o.id',
+      'es.obligation_id'
+    )
+    expect(priorLookup.where).toHaveBeenCalledWith('o.kind', 'outbound')
+    expect(priorLookup.where).toHaveBeenCalledWith('o.api', 'Partner')
+  })
+
   it('re-fires from the most recent prior request for the same record + API when the kind allows it — by CLONING it into a fresh row', async () => {
     registerObligationKind(refireableKind())
     const settings = settingsChain(true)
