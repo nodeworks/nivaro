@@ -424,6 +424,8 @@ export {
   INTEGRATIONS_FILTER_OPTIONS,
   InactiveUserLinksView,
   InboundCallersView,
+  InboundMailView,
+  type InboundMailViewProps,
   InboundRequestPopover,
   InboundView,
   type InboundViewProps,
