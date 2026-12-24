@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-18T15:08:15.292Z",
+  "generated_at": "2026-12-24T16:26:48.412Z",
   "releases": [
+    {
+      "version": "0.3.286",
+      "tag": "v0.3.286",
+      "date": "2026-12-24T11:26:25-05:00",
+      "sections": [
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "react",
+              "text": "export InboundMailView",
+              "hash": "fe8e7a132"
+            }
+          ]
+        },
+        {
+          "label": "Other",
+          "entries": [
+            {
+              "section": "Other",
+              "scope": "hub",
+              "text": "certificate renewal tests count the end date from the tick's clock",
+              "hash": "f7fef849c"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.285",
       "tag": "v0.3.285",
-      "date": "2026-12-18T10:07:54-05:00",
+      "date": "2026-12-18T10:08:15-05:00",
       "sections": [
         {
           "label": "Fixed",
