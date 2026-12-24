@@ -390,12 +390,15 @@ async function make(
   return rows[rows.length - 1]
 }
 
-/** Moves a certificate's end date (at the fake provider and in the stored observation). */
-async function endsIn(rowId: number, days: number) {
+/**
+ * Moves a certificate's end date (at the fake provider and in the stored observation), counted
+ * from `from` — pass the clock the tick will run on, or the gap drifts with the real date.
+ */
+async function endsIn(rowId: number, days: number, from = Date.now()) {
   const row = (await store.readResource(rowId)) as NonNullable<
     Awaited<ReturnType<typeof store.readResource>>
   >
-  const at = new Date(Date.now() + days * DAY).toISOString()
+  const at = new Date(from + days * DAY).toISOString()
   ;(world.things.get(String(row.external_id)) as Thing).fields.not_after = at
   await store.updateResource(rowId, {
     observed: {
@@ -437,12 +440,10 @@ describe('certificate renewal (origin renewal)', () => {
     await store.updateResource(cert.id, {
       desired: { ...(cert.desired ?? {}), names: ['shop.example.com', 'www.example.com'] }
     })
-    await endsIn(cert.id, 5)
+    const at13 = Date.parse('2026-11-27T13:05:00Z')
+    await endsIn(cert.id, 5, at13)
     const notify = vi.fn()
-    const r = await renewal.renewalTick({
-      notify,
-      now: () => Date.parse('2026-11-27T13:05:00Z') + 0
-    })
+    const r = await renewal.renewalTick({ notify, now: () => at13 })
     expect(r.waiting + r.failed).toBe(1)
     expect(world.calls.filter((c) => c.action === 'reissue')).toHaveLength(0)
   })
@@ -453,9 +454,9 @@ describe('certificate renewal (origin renewal)', () => {
       names: ['shop.example.com']
     })
     await db('nivaro_hub_resources').where({ id: cert.id }).update({ created_by: GONE_ID })
-    await endsIn(cert.id, 3)
-    const notify = vi.fn()
     const at13 = Date.parse('2026-11-27T13:10:00Z')
+    await endsIn(cert.id, 3, at13)
+    const notify = vi.fn()
     const r = await renewal.renewalTick({ notify, now: () => at13 })
     expect(r).toMatchObject({ due: 1, waiting: 1, started: 0 })
     expect(notify).toHaveBeenCalledWith('cert.expiring', expect.objectContaining({ appId }))
