@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../../db/index.js', () => ({ db: vi.fn() }))
 vi.mock('../../../hooks/ai-validation.js', () => ({ getAiCollectionSettings: vi.fn() }))
+vi.mock('../../../services/addendum-caps.js', () => ({
+  pendingAddendumIncrease: vi.fn(async () => 0)
+}))
 
 import { db } from '../../../db/index.js'
 import {
@@ -17,6 +20,7 @@ import {
 import { getAiCollectionSettings } from '../../../hooks/ai-validation.js'
 import type { HookContext } from '../../../hooks/registry.js'
 import { hooks } from '../../../hooks/registry.js'
+import { pendingAddendumIncrease } from '../../../services/addendum-caps.js'
 
 function rule(overrides: Partial<SumCapRule> = {}): SumCapRule {
   return {
@@ -96,6 +100,47 @@ describe('isSumCapRule', () => {
     expect(isSumCapRule({ ...rule(), severity: 'nope' })).toBe(false)
     expect(isSumCapRule({ ...rule(), cap: { relation: '' } })).toBe(false)
     expect(isSumCapRule(null)).toBe(false)
+  })
+})
+
+describe('evaluateSumCapRule — an open addendum raises the cap', () => {
+  const setup = () => {
+    const { chain } = collectionChain([{ v: '0' }])
+    const relChain = onceChain({ one_collection: 'workflows' })
+    const parentChain = onceChain({ amount: 79100 })
+    vi.mocked(db).mockImplementation((table: unknown) => {
+      if (table === 'allocations') return chain as never
+      if (table === 'nivaro_relations') return relChain as never
+      if (table === 'workflows') return parentChain as never
+      if (table === 'nivaro_fields') return onceChain(undefined) as never
+      throw new Error(`unexpected table ${String(table)}`)
+    })
+  }
+  const write = (amount: number) =>
+    evaluateSumCapRule(
+      rule(),
+      ctx({ action: 'create', payload: { workflow_line: 373603, allocated_amount: amount } })
+    )
+
+  it('allows the new total while the increase is still in approval (FU27-82054)', async () => {
+    setup()
+    vi.mocked(pendingAddendumIncrease).mockResolvedValueOnce(220000)
+    await expect(write(299100)).resolves.toBeUndefined()
+    expect(pendingAddendumIncrease).toHaveBeenCalledWith('workflows', 373603, 'amount')
+  })
+
+  it('still refuses past the raised cap, and without an increase', async () => {
+    setup()
+    vi.mocked(pendingAddendumIncrease).mockResolvedValueOnce(220000)
+    await expect(write(299101)).rejects.toBeInstanceOf(CapValidationError)
+    setup()
+    await expect(write(299100)).rejects.toBeInstanceOf(CapValidationError)
+  })
+
+  it('keeps refusing when the addendums cannot be read', async () => {
+    setup()
+    vi.mocked(pendingAddendumIncrease).mockRejectedValueOnce(new Error('down'))
+    await expect(write(299100)).rejects.toBeInstanceOf(CapValidationError)
   })
 })
 

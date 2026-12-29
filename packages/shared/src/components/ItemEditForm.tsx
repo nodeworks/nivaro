@@ -90,6 +90,7 @@ import { copyErrorDetails, describeError, type ErrorDescription } from '../lib/e
 import { errorToastOptions } from '../lib/error-toast'
 import { setFormulaConstants } from '../lib/expression'
 import { parseFieldDeepLink } from '../lib/field-comments'
+import { pendingIncrease } from '../lib/pending-increase'
 import { fieldRuleDraftFields } from '../lib/field-rule-lookups'
 import { setFiscalStartMonth } from '../lib/fiscal'
 import { FORM_NOT_READY_MESSAGE, formReadyToSave } from '../lib/form-ready'
@@ -7062,6 +7063,8 @@ function ItemEditFormView({
     status: string
     fields_schema: string[] | null
     data: Record<string, unknown> | null
+    previous_amount?: unknown
+    new_amount?: unknown
     /** Pipeline state when the addendum runs a workflow (server-attached). */
     workflow_state?: { key: string; label: string; color: string | null } | null
   }
@@ -12714,9 +12717,38 @@ function ItemEditFormView({
     for (const [field, value] of liveRollupValues) merged[field] = value
     return merged
   }, [parentDraftWithAliases, liveRollupValues])
+  // Rollup figures an open addendum would raise: a grid capped by one may already be
+  // filled up to the raised figure (a forecast entered while the increase is in approval).
+  const parentIncreases = useMemo(() => {
+    const out: Record<string, number> = {}
+    if (addendumData.length === 0) return out
+    for (const f of fieldConfig ?? []) {
+      if (f.computed_type !== 'rollup' || !f.computed_formula) continue
+      const parentFilter = parseRollupParentFilter(f.computed_formula)
+      if (parentFilter && !matchesRollupFilter(draft, parentFilter)) continue
+      const children = new Set(
+        parseRollupSources(f.computed_formula).map((s) => s.related_collection)
+      )
+      const aliases = (relations ?? [])
+        .filter(
+          (r) =>
+            r.one_collection === collection &&
+            !r.junction_field &&
+            !!r.many_collection &&
+            children.has(r.many_collection)
+        )
+        .map((r) => r.one_field)
+        .filter((a): a is string => !!a)
+      const up = pendingIncrease(addendumData, aliases)
+      if (up > 0) out[f.field] = up
+    }
+    return out
+  }, [addendumData, fieldConfig, relations, collection, draft])
   const parentDraftCtxValue = useMemo(
     () => ({
       draft: parentDraftWithLive,
+      increases: parentIncreases,
+      increasesIncluded: viewingAddendum,
       collection,
       dirtyFields: userTouchedRef.current,
       fieldLabels: parentFieldLabels,
@@ -12726,6 +12758,8 @@ function ItemEditFormView({
     }),
     [
       parentDraftWithLive,
+      parentIncreases,
+      viewingAddendum,
       collection,
       parentFieldLabels,
       parentFieldOptionFilters,

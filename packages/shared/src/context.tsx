@@ -340,6 +340,11 @@ export type ParentDraftContextValue = {
   formKey?: string
   /** The parent record is not saved yet. */
   isNew?: boolean
+  /** Per figure of the parent: what its open addendums would add to it. A child
+   *  grid's cap allows up to the raised figure (lib/pending-increase.ts). */
+  increases?: Record<string, number>
+  /** An addendum is on screen: `draft` already holds its proposed figures. */
+  increasesIncluded?: boolean
 }
 
 export const ParentDraftContext = createContext<ParentDraftContextValue | null>(null)

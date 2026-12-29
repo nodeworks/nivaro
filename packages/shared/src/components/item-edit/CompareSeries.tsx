@@ -116,6 +116,13 @@ export interface CompareSeriesData {
   facts?: Array<{ label: string; value: string; tip?: string }>
   series?: CompareExtraSeries[]
   proposals?: CompareProposal[]
+  /** The last day to act for a period ("Invoice by" 03/01), per key and column. The grid
+   *  shows it on open periods whose plan is not met yet. */
+  due_by?: {
+    label: string
+    hint?: string
+    rows: Array<{ key: string | number; values: Record<string, string> }>
+  } | null
 }
 
 /** The extra series' value for a (row, column), null when it has none. */

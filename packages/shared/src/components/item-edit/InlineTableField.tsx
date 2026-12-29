@@ -165,6 +165,7 @@ import {
   numberCurrencyOf,
   numberKindOf
 } from '../../lib/number-format'
+import { parentFigure } from '../../lib/pending-increase'
 import { isOwnWrite } from '../../lib/own-writes'
 import { fetchCollectionRelations, queryKeys } from '../../lib/query-keys'
 import { useOptionalRealtime } from '../../lib/realtime'
@@ -3601,8 +3602,8 @@ export function InlineTableField({
     (path: string): unknown => {
       // An unset parent figure (a rollup with no rows yet) reads as 0, not
       // '—': "PO amount $0" is the honest strip for a workflow with no PO.
-      if (path.startsWith('$parent.'))
-        return parentDraftForStats?.[path.slice('$parent.'.length)] ?? 0
+      const parent = parentFigure(parentDraftCtx, path)
+      if (parent !== undefined) return parent
       if (path.startsWith('$sum.')) {
         const col = path.slice('$sum.'.length)
         return rowsForRollup.reduce((a, r) => a + (Number(r[col]) || 0), 0)
@@ -3610,7 +3611,7 @@ export function InlineTableField({
       if (path === '$count') return rowsForRollup.length
       return parentDraftForStats?.[path]
     },
-    [parentDraftForStats, rowsForRollup]
+    [parentDraftCtx, parentDraftForStats, rowsForRollup]
   )
   const gridStatValues = useMemo(() => {
     if (!stats?.length) return null
@@ -6667,7 +6668,11 @@ export function InlineTableField({
     // rowsForRollup already folds the draft in for saved/pending rows; a row
     // being ADDED is not in it yet, so its own figure is added here.
     if (sumCap?.field && sumCap.cap) {
-      const capValue = evaluateNumeric(sumCap.cap, resolveGridToken)
+      // An increase addendum in approval already counts towards the limit.
+      const capValue = evaluateNumeric(
+        sumCap.cap,
+        (path: string) => (parentFigure(parentDraftCtx, path, true) ?? resolveGridToken(path)) as never
+      )
       if (capValue != null) {
         const col = sumCap.field
         const draftComputed = applyComputedFields({ ...editState.draft })

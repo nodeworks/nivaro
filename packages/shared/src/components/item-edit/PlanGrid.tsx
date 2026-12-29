@@ -20,6 +20,7 @@ import { midSentence } from '../../lib/derived-causes'
 import { evaluateNumeric } from '../../lib/expression'
 import { createCellAnnouncer } from '../../lib/grid-cursors'
 import { parseMoneyInput } from '../../lib/money-input'
+import { parentFigure } from '../../lib/pending-increase'
 import { userErrorMessage } from '../../lib/safe-error'
 import { registerStagedRowLabel } from '../../lib/staged-row-labels'
 import { cn, formatRelative } from '../../lib/utils'
@@ -129,6 +130,8 @@ interface SplitInfo {
     cap: number
     forecast: number
     left: number
+    /** An increase in approval adds this to the ceiling. */
+    pending_increase?: number
   }>
   years?: Array<{ year: number; mode: 'top' | 'split' }>
   can_split: boolean
@@ -153,6 +156,19 @@ interface SplitPreview {
 const UNCLASSIFIED = 'unclassified'
 const num = (v: unknown) => Number(v) || 0
 const cents = (n: number) => Math.round(n * 100) / 100
+
+/** The due dates to show: open periods whose plan is not met by what happened. */
+export function dueDates(
+  cols: string[],
+  dates: Record<string, string>,
+  of: { plan: (c: string) => number; actual: (c: string) => number; closed: (c: string) => boolean }
+): Record<string, string> {
+  return Object.fromEntries(
+    cols
+      .filter((c) => dates[c] && !of.closed(c) && cents(of.plan(c) - of.actual(c)) >= 0.005)
+      .map((c) => [c, dates[c]])
+  )
+}
 
 /** Full figure: whole amounts drop the cents, anything else shows both. */
 export function fmtFigure(n: number): string {
@@ -616,7 +632,8 @@ export function PlanGridField(props: {
 
   const resolveToken = useCallback(
     (path: string): unknown => {
-      if (path.startsWith('$parent.')) return parentDraft?.[path.slice(8)] ?? 0
+      const parent = parentFigure(parentDraftCtx, path)
+      if (parent !== undefined) return parent
       if (path.startsWith('$sum.')) {
         const col = path.slice(5)
         return rowsForRollup.reduce((a, r) => a + num(r[col]), 0)
@@ -624,7 +641,12 @@ export function PlanGridField(props: {
       if (path === '$count') return rowsForRollup.length
       return parentDraft?.[path]
     },
-    [parentDraft, rowsForRollup]
+    [parentDraftCtx, parentDraft, rowsForRollup]
+  )
+  // A limit counts an increase addendum that is still in approval.
+  const resolveCapToken = useCallback(
+    (path: string): unknown => parentFigure(parentDraftCtx, path, true) ?? resolveToken(path),
+    [parentDraftCtx, resolveToken]
   )
   const statValues = useMemo(
     () => (stats ?? []).map((st) => ({ ...st, result: evaluateNumeric(st.value, resolveToken) })),
@@ -648,6 +670,7 @@ export function PlanGridField(props: {
           id: String(c.id),
           label: c.label,
           cap: c.cap,
+          limit: cents(c.cap + (c.pending_increase ?? 0)),
           planned,
           left: cents(c.cap - planned)
         }
@@ -698,7 +721,7 @@ export function PlanGridField(props: {
       const after = rowTotal(merged)
       if (after - credit > before + 0.005) {
         if (sumCap) {
-          const cap = evaluateNumeric(sumCap.cap, resolveToken)
+          const cap = evaluateNumeric(sumCap.cap, resolveCapToken)
           const nextTotal = cents(gridTotal - before + after - credit)
           if (cap != null && nextTotal > cap + 0.005) {
             setNotice(
@@ -711,9 +734,9 @@ export function PlanGridField(props: {
           const c = categoryFigures.find((x) => x.id === row.cat)
           if (c) {
             const nextCat = cents(c.planned - before + after - credit)
-            if (nextCat > c.cap + 0.005) {
+            if (nextCat > c.limit + 0.005) {
               setNotice(
-                `${c.label} would reach ${fmtFigure(nextCat)} — ${fmtFigure(cents(nextCat - c.cap))} over its ${fmtFigure(c.cap)}.`
+                `${c.label} would reach ${fmtFigure(nextCat)} — ${fmtFigure(cents(nextCat - c.limit))} over its ${fmtFigure(c.limit)}.`
               )
               return false
             }
@@ -752,7 +775,7 @@ export function PlanGridField(props: {
       staging,
       rowTotal,
       sumCap,
-      resolveToken,
+      resolveCapToken,
       gridTotal,
       categoryFigures,
       rc,
@@ -1482,6 +1505,43 @@ export function PlanGridField(props: {
                     carryFor={carryFor}
                   />
                 )}
+                {(() => {
+                  // The last day to act for each open period whose plan is not met yet.
+                  const due = compare?.due_by
+                  const dates = due?.rows.find((r) => String(r.key) === b.key)?.values
+                  const shown = dates
+                    ? dueDates(cols, dates, {
+                        plan: blockPlan,
+                        actual: (c) => actualFor(b.key, null, c).value,
+                        closed: (c) => isClosed(b.key, c)
+                      })
+                    : {}
+                  if (!due || b.mode === 'ghost' || Object.keys(shown).length === 0) return null
+                  return (
+                    <tr data-compare-due-by={b.key}>
+                      <td className={cn(stickyLabel, 'px-2 py-0.5')}>
+                        <span
+                          data-tip={due.hint ?? ''}
+                          className='block pl-[22px] text-right text-[10.5px] font-medium text-slate-500 dark:text-slate-400'
+                        >
+                          {due.label}
+                        </span>
+                      </td>
+                      {cols.map((c) => (
+                        <td
+                          key={c}
+                          className={cn(
+                            'px-2.5 py-0.5 text-right text-[11.5px] text-slate-600 dark:text-slate-300',
+                            isClosed(b.key, c) && closedTint
+                          )}
+                        >
+                          {shown[c]}
+                        </td>
+                      ))}
+                      <td className={cn(stickyTotal, 'px-3 py-0.5')} />
+                    </tr>
+                  )
+                })()}
                 {b.mode !== 'split' &&
                   extra.map((s) => (
                     <tr key={s.key} data-compare-series={s.key}>

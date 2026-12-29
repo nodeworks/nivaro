@@ -106,6 +106,9 @@ export interface QueryTableColumn {
   /** What a cell with NO value shows ('—' by default). '' leaves it blank —
    *  with zero_dash on, a dash then means zero and a blank means no figure. */
   empty_label?: string
+  /** Draw the value as a link: it opens what a row click opens. Ignored on a table
+   *  whose rows open nothing. */
+  link?: boolean
   /** Cap a long text column (px); the full text shows on hover. */
   max_width?: number
   /** Totals footer: when NO row holds a number in this column, the total is
@@ -1064,7 +1067,21 @@ export function QueryTable({
                   [row],
                   String((columns[0] && cellValue(row, columns[0])) ?? ''),
                   row,
-                  cellBody(row, c)
+                  c.link && onRowClick && String(cellValue(row, c) ?? '') !== '' ? (
+                    <button
+                      type='button'
+                      data-qt-link={c.field}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onRowClick(row)
+                      }}
+                      className='rounded font-medium text-sky-700 underline decoration-sky-700/40 underline-offset-[3px] hover:decoration-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-nvr-cyan/60 dark:text-sky-300 dark:decoration-sky-300/40 dark:hover:decoration-sky-300'
+                    >
+                      {cellBody(row, c)}
+                    </button>
+                  ) : (
+                    cellBody(row, c)
+                  )
                 )}
           </td>
         ))}

@@ -549,22 +549,6 @@ export function issuesAfterLinesChanged<T extends { kind: string }>(
   return next
 }
 
-/** A picked line that would go out at $0 (army6 L3): a quantity, and the
- *  line's money (its first computed column, else the copied price) is empty
- *  or 0 — a catalog item with no price gives a $0.00 line in silence. */
-export function isUnpricedLine(
-  row: Record<string, unknown>,
-  qtyField: string,
-  moneyFields: string[]
-): boolean {
-  const qty = Number(row[qtyField])
-  if (!Number.isFinite(qty) || qty <= 0) return false
-  const money = moneyFields.find((f) => f in row)
-  if (!money) return false
-  const v = row[money]
-  return v === null || v === undefined || v === '' || Number(v) === 0
-}
-
 /**
  * A catalog column with no format of its own: a price column (`price`, `unit_price`)
  * reads as money, other numbers grouped, ids / part numbers (by the column key) as stored.
@@ -3488,30 +3472,6 @@ export function CatalogPickerField({
                             </span>
                           </p>
                         ))}
-                      {!isStagedDelete &&
-                        isUnpricedLine(
-                          {
-                            ...e.row,
-                            ...Object.fromEntries(
-                              computeCols
-                                .filter((c) => e.row[c] == null || e.row[c] === '')
-                                .map((c) => [
-                                  c,
-                                  evalClientFormula(config.compute_fields?.[c] ?? '', e.row)
-                                ])
-                            )
-                          },
-                          qtyField,
-                          computeCols.length > 0 ? computeCols : copyCols
-                        ) && (
-                          <p
-                            data-catalog-unpriced
-                            className='mt-1 flex items-start gap-1 pl-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400'
-                          >
-                            <AlertTriangle className='mt-px h-3 w-3 shrink-0' />
-                            No catalog price: check the price or hand-price it
-                          </p>
-                        )}
                       {isStagedDelete && (
                         <p className='mt-1 pl-0.5 text-[11px] text-red-500'>
                           Removed — applies when you save

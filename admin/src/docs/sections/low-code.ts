@@ -42,6 +42,10 @@ export const lowCodePageBuilder: DocSection = {
       type: 'p',
       text: 'A query widget\'s `row_click.sheet` (and each `row_actions[].sheet`) takes `title`, `width`, `tabs` (each a nested query view or a matrix), an optional `header` — `{ query_slug, params, stats }`, a query of its own rendered as stat tiles above the tabs with the same `$row.` / `$param.` / `$filters.` tokens as a tab — and `initial_tab`, the zero-based tab to open first. The header and each tab may carry a `note`: one quiet line saying what the figures cover ("Project lifetime — every funding year" over the tiles, "Spend dated in {{funding_years}}" over a filtered tab), where `{{param}}` reads that view\'s resolved params and an unset one reads `all`.'
     },
+    {
+      type: 'p',
+      text: 'With `row_click.drill` (`{ collection, id_field }`) a row opens its record in a sheet on top, and closing it returns to the same tab. Mark a column `link: true` to draw its value as a link.'
+    },
     { type: 'h3', text: 'Month pivots' },
     {
       type: 'p',

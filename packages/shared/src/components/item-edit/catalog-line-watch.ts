@@ -37,7 +37,7 @@ export function linePriceChange(
   const was = toNumber(lineValue)
   const now = toNumber(catalogValue)
   if (was === null || now === null) return null
-  // A line with no price is "No catalog price" (its own note), not a price change.
+  // A line with no price yet has not changed price.
   if (now <= 0 || was <= 0) return null
   return Math.abs(now - was) >= 0.005 ? { was, now } : null
 }

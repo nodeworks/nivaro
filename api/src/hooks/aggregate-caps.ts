@@ -3,6 +3,7 @@ import { insertReturningRow } from '../db/dialect/ef.js'
 import { db } from '../db/index.js'
 import { writeFormulaInputs } from '../lib/write-formula.js'
 import { emitNotification } from '../plugins/socketio.js'
+import { pendingAddendumIncrease } from '../services/addendum-caps.js'
 import { chainFields } from '../services/chain-columns.js'
 import { getFields } from '../services/collections.js'
 import { applyWorkspaceScope, applyWriteComputedFields } from '../services/items.js'
@@ -275,7 +276,7 @@ export async function evaluateSumCapRule(rule: SumCapRule, ctx: HookContext): Pr
   // Parent row invisible under this scope — same as a NULL cap: skip silently.
   const capRaw = parentRow?.[rule.cap.field]
   if (capRaw == null) return
-  const cap = Number(capRaw)
+  let cap = Number(capRaw)
 
   // Half-cent tolerance, same as the client twin (InlineTableField sum_cap):
   // a client that adds line amounts in JS sends float noise (10854.960000000001
@@ -287,6 +288,17 @@ export async function evaluateSumCapRule(rule: SumCapRule, ctx: HookContext): Pr
   // further past the cap is refused.
   const before = existingSum + Number(currentRow?.[rule.sum_field] ?? 0)
   if (currentId != null && total <= before + 0.005) return
+  // An addendum still in approval may raise the parent's figure: the cap is what
+  // the record will be once it completes. Read only when the write would be refused.
+  const increase = await pendingAddendumIncrease(
+    parentCollection,
+    groupValue as string | number,
+    rule.cap.field
+  ).catch(() => 0)
+  if (increase > 0) {
+    cap += increase
+    if (total <= cap + 0.005) return
+  }
 
   const currency = await isCurrencyField(ctx.collection, rule.sum_field)
   let explanation = capExplanation(rule.message, total, cap, currency)

@@ -3,7 +3,6 @@ import {
   footerSum,
   gridPriceValue,
   issuesAfterLinesChanged,
-  isUnpricedLine,
   refusedQtyNote,
   savedLinesSignature
 } from './CatalogPickerField'
@@ -27,19 +26,6 @@ describe('quantity notes after a save', () => {
     expect(issuesAfterLinesChanged(issues)).toEqual({ b: { kind: 'remove', row: {} } })
     const none = { b: { kind: 'remove' } }
     expect(issuesAfterLinesChanged(none)).toBe(none)
-  })
-})
-
-// army6 L3: item 113942 (no catalog price) gave a $0.00 line in silence.
-describe('isUnpricedLine', () => {
-  it('a picked line whose money is 0 or empty', () => {
-    expect(isUnpricedLine({ quantity: 3, total: 0 }, 'quantity', ['total'])).toBe(true)
-    expect(isUnpricedLine({ quantity: 3, total: null }, 'quantity', ['total'])).toBe(true)
-  })
-  it('a priced line, a 0-quantity line or no money column is quiet', () => {
-    expect(isUnpricedLine({ quantity: 3, total: 14.76 }, 'quantity', ['total'])).toBe(false)
-    expect(isUnpricedLine({ quantity: 0, total: 0 }, 'quantity', ['total'])).toBe(false)
-    expect(isUnpricedLine({ quantity: 3 }, 'quantity', [])).toBe(false)
   })
 })
 

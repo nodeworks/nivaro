@@ -423,6 +423,14 @@ export function evaluateAst(
           const n = num(node.args[0])
           return n === null ? null : Math.abs(n)
         }
+        // Same names and argument order as the server's formula engine.
+        if (fn === 'if' && node.args.length === 3)
+          return walk(truthy(walk(node.args[0])) ? node.args[1] : node.args[2])
+        if ((fn === 'min' || fn === 'max') && node.args.length >= 1) {
+          const ns = node.args.map(num)
+          if (ns.some((n) => n === null)) return null
+          return fn === 'min' ? Math.min(...(ns as number[])) : Math.max(...(ns as number[]))
+        }
         if ((fn === 'fiscal_year' || fn === 'fiscal_quarter') && node.args.length >= 1) {
           const d = toDateValue(walk(node.args[0]))
           if (!d) return null
