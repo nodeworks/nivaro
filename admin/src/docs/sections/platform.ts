@@ -104,7 +104,7 @@ Authorization: Bearer <token>
     },
     {
       type: 'p',
-      text: 'An increase addendum counts before it completes: while it is still in approval, the limit is the parent figure plus what the addendum adds, so child rows can be entered for the new amount. A pending reduction never lowers the limit. In a child grid, `$parent.<field>` reads the figure on screen, `$target.<field>` the figure once open increases complete, and `$increase.<field>` what they add; `if(condition, a, b)`, `min()` and `max()` work in grid figures.'
+      text: 'An increase addendum counts once it is submitted: while it is in approval (a draft does not count), the limit is the parent figure plus what the addendum adds, so child rows can be entered for the new amount. A pending reduction never lowers the limit. In a child grid, `$parent.<field>` reads the figure on screen, `$target.<field>` the figure once open increases complete, and `$increase.<field>` what they add; `if(condition, a, b)`, `min()` and `max()` work in grid figures.'
     },
     {
       type: 'warn',

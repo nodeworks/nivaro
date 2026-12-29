@@ -284,6 +284,7 @@ export async function addendumsRoutes(app: FastifyInstance) {
     // status column ('draft') is the legacy fallback. Attach the instance's
     // current state so views name "Waiting on Manager Approval", not "draft".
     const states = new Map<string, { key: string; label: string; color: string | null }>()
+    const submitted = new Set<string>()
     if (rows.length > 0) {
       const insts = (await db('nivaro_workflow_instances as i')
         .join('nivaro_workflow_states as s', 's.id', 'i.current_state')
@@ -292,16 +293,27 @@ export async function addendumsRoutes(app: FastifyInstance) {
           'i.item',
           rows.map((r) => String(r.id))
         )
-        .select('i.item', 's.key', 's.label', 's.color', 'i.started_at')
+        .select(
+          'i.item',
+          's.key',
+          's.label',
+          's.color',
+          's.is_initial',
+          'i.completed_at',
+          'i.started_at'
+        )
         .orderBy('i.started_at', 'desc')
         .catch(() => [])) as Array<{
         item: string
         key: string
         label: string
         color: string | null
+        is_initial: unknown
+        completed_at: unknown
         started_at: unknown
       }>
       for (const x of insts) {
+        if (x.completed_at == null && !x.is_initial) submitted.add(String(x.item))
         if (!states.has(String(x.item)))
           states.set(String(x.item), { key: x.key, label: x.label, color: x.color })
       }
@@ -310,7 +322,9 @@ export async function addendumsRoutes(app: FastifyInstance) {
     for (const r of rows)
       data.push({
         ...(await formatAddendumFor(req, r)),
-        workflow_state: states.get(String(r.id)) ?? null
+        workflow_state: states.get(String(r.id)) ?? null,
+        // Submitted and not finished: only these raise a cap (services/addendum-caps.ts).
+        in_approval: r.status === 'review' || submitted.has(String(r.id))
       })
     return reply.send({ data })
   })

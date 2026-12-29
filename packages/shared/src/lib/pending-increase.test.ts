@@ -4,6 +4,7 @@ import { parentFigure, pendingIncrease } from './pending-increase'
 
 const fu = {
   status: 'draft',
+  in_approval: true,
   data: { workflow_lines: [{ amount: 299100 }] },
   previous_amount: 79100,
   new_amount: 299100
@@ -12,6 +13,7 @@ const fu = {
 describe('pendingIncrease', () => {
   it('counts open increases on the summed rows only', () => {
     expect(pendingIncrease([fu], ['workflow_lines'])).toBe(220000)
+    expect(pendingIncrease([{ ...fu, in_approval: false }], ['workflow_lines'])).toBe(0)
     expect(pendingIncrease([{ ...fu, status: 'approved' }], ['workflow_lines'])).toBe(0)
     expect(pendingIncrease([{ ...fu, data: { name: 'x' } }], ['workflow_lines'])).toBe(0)
     expect(pendingIncrease([{ ...fu, new_amount: 10 }], ['workflow_lines'])).toBe(0)

@@ -7,6 +7,8 @@
 
 export interface PendingAddendum {
   status: string
+  /** Submitted and not finished (the server says so). A draft raises nothing. */
+  in_approval?: boolean
   data: Record<string, unknown> | null
   previous_amount?: unknown
   new_amount?: unknown
@@ -18,7 +20,7 @@ const SETTLED = ['approved', 'rejected', 'reverted']
 export function pendingIncrease(addendums: PendingAddendum[], aliases: string[]): number {
   let total = 0
   for (const a of addendums) {
-    if (SETTLED.includes(a.status)) continue
+    if (!a.in_approval || SETTLED.includes(a.status)) continue
     if (!aliases.some((k) => Array.isArray(a.data?.[k]))) continue
     if (a.new_amount == null || a.previous_amount == null) continue
     const delta = Number(a.new_amount) - Number(a.previous_amount)
