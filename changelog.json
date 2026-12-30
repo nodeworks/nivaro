@@ -1,10 +1,40 @@
 {
-  "generated_at": "2026-12-24T16:26:48.412Z",
+  "generated_at": "2026-12-30T17:20:59.712Z",
   "releases": [
+    {
+      "version": "0.3.287",
+      "tag": "v0.3.287",
+      "date": "2026-12-30T12:20:39-05:00",
+      "sections": [
+        {
+          "label": "Added",
+          "entries": [
+            {
+              "section": "Added",
+              "scope": "forms",
+              "text": "increase addendums raise the forecast limit; invoice-by dates; linked sheet rows",
+              "hash": "4c7789243"
+            }
+          ]
+        },
+        {
+          "label": "Fixed",
+          "entries": [
+            {
+              "section": "Fixed",
+              "scope": "addendums",
+              "text": "only a submitted increase raises a sum_cap limit",
+              "hash": "e71ac85e5"
+            }
+          ]
+        }
+      ],
+      "count": 2
+    },
     {
       "version": "0.3.286",
       "tag": "v0.3.286",
-      "date": "2026-12-24T11:26:25-05:00",
+      "date": "2026-12-24T11:26:48-05:00",
       "sections": [
         {
           "label": "Fixed",
